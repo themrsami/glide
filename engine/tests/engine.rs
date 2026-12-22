@@ -9,7 +9,9 @@ impl Tmp {
         let p = std::env::temp_dir().join(format!("glide-test-{n}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
-        Tmp(p)
+        // The engine uses full names; the temporary folder can be a short one, like RUNNER~1.
+        let full = p.canonicalize().unwrap();
+        Tmp(full.to_str().unwrap().trim_start_matches(r"\\?\").into())
     }
     fn p(&self, s: &str) -> PathBuf {
         self.0.join(s)
