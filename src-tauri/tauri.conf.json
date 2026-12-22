@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Glide",
+  "version": "0.14.0",
+  "identifier": "app.glide.copier",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1427",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Glide", "width": 480, "height": 660, "minWidth": 420, "minHeight": 480,
+        "decorations": false, "shadow": true, "visible": false, "center": true, "backgroundColor": "#182123"
+      }
+    ],
+    "security": { "dangerousDisableAssetCspModification": ["style-src"], "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob: http://asset.localhost; img-src 'self' data: blob: http://thumb.localhost http://asset.localhost; media-src blob: http://asset.localhost; frame-src http://live.localhost; connect-src ipc: http://ipc.localhost http://asset.localhost",
+      "assetProtocol": { "enable": true, "scope": { "allow": ["**"], "requireLiteralLeadingDot": false } } }
+  },
+  "bundle": {
+    "active": false,
+    "publisher": "Usama",
+    "copyright": "Copyright 2026 Usama. MIT License",
+    "shortDescription": "Glide, a fast file manager",
+    "homepage": "https://github.com/themrsami/glide",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"]
+  }
+}

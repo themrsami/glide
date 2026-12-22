@@ -1,0 +1,15 @@
+.folder { fill: var(--accent); }
+.folder .g, .kind .g { fill: none; stroke: var(--on-accent); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.folder .s, .kind .s { fill: var(--on-accent); stroke: none; }
+.kind { fill: var(--k); --k: light-dark(#5c6f73, #94a8aa); }
+.kind .f { fill: light-dark(#ffffff70, #00000040); }
+.kind .t { fill: var(--on-accent); font: 700 8.5px "Hanken Grotesk Variable", sans-serif; letter-spacing: .03em; text-anchor: middle; }
+.kind.slate { --k: light-dark(#4a6891, #8fa9cd); }
+.kind.moss { --k: light-dark(#587441, #a0ba80); }
+.kind.clay { --k: light-dark(#a46c37, #d3a570); }
+.kind.brick { --k: light-dark(#a14c3b, #db9080); }
+.kind.plum { --k: light-dark(#7b5475, #c6a0bf); }
+.kind.teal { --k: light-dark(#2f7571, #7cb8b1); }
+.kind.ochre { --k: light-dark(#8a762b, #cbb766); }
+.kind { overflow: visible; }
+.folder .b { opacity: .55; }

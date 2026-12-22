@@ -1,0 +1,702 @@
+//! Commands behind the file manager window.
+use crate::{begin, menu, ops, remember, shell, track, App, Undo};
+use glide_engine::{Job, Op};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+pub type Res<T> = Result<T, String>;
+
+pub fn err(e: std::io::Error) -> String {
+    match e.raw_os_error() {
+        Some(5) => "Access denied".into(),
+        Some(2 | 3) => "This folder no longer exists".into(),
+        Some(21) => "The drive is not ready".into(),
+        Some(32) => "In use by another program".into(),
+        Some(80 | 183) => "That name is already taken".into(),
+        Some(123) => "That name has characters Windows does not allow".into(),
+        _ => e.to_string().split(" (os error").next().unwrap_or("").into(),
+    }
+}
+
+/* Windows */
+
+pub fn open_window(app: &AppHandle, path: Option<String>) {
+    let st = app.state::<App>();
+    if let Some(p) = path {
+        st.open.lock().unwrap().push(p);
+    }
+    if let Some(w) = app.get_webview_window("files") {
+        // A window that was closed or minimized still holds its last picture. It
+        // stays unseen until the page has drawn the new folder.
+        if !w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false) {
+            cloak(&w, true);
+            let w = w.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(450));
+                cloak(&w, false);
+            });
+        }
+        let _ = w.emit("open", ());
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    new_window(app, "files".into());
+}
+
+/// Keeps a window off the screen while it is open and drawing.
+fn cloak(w: &WebviewWindow, on: bool) {
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
+    let Ok(h) = w.hwnd() else { return };
+    let v = windows::core::BOOL::from(on);
+    unsafe {
+        let _ = DwmSetWindowAttribute(windows::Win32::Foundation::HWND(h.0), DWMWA_CLOAK, &v as *const _ as *const std::ffi::c_void, 4);
+    }
+}
+/// The page has drawn what it was asked to open.
+#[tauri::command]
+pub fn files_ready(window: WebviewWindow) {
+    cloak(&window, false);
+}
+
+/// The colour behind the page, so nothing white shows before it has drawn.
+fn ground(app: &AppHandle) -> tauri::window::Color {
+    let theme = app.state::<App>().settings.lock().unwrap().theme.clone();
+    let light = match theme.as_str() {
+        "light" => true,
+        "dark" => false,
+        _ => winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+            .and_then(|k| k.get_value::<u32, _>("AppsUseLightTheme"))
+            .map_or(true, |v| v != 0),
+    };
+    if light { tauri::window::Color(0xe4, 0xe9, 0xe6, 255) } else { tauri::window::Color(0x18, 0x21, 0x23, 255) }
+}
+
+fn new_window(app: &AppHandle, label: String) {
+    let app = app.clone();
+    // Building a window from inside a command would block the event loop.
+    std::thread::spawn(move || {
+        let w = WebviewWindowBuilder::new(&app, label, WebviewUrl::App("files.html".into()))
+            .title("Glide")
+            .background_color(ground(&app))
+            .inner_size(1180.0, 740.0)
+            .min_inner_size(640.0, 420.0)
+            .decorations(false)
+            .shadow(true)
+            .visible(false)
+            .center()
+            .build();
+        if let Ok(w) = w {
+            std::thread::sleep(Duration::from_secs(4));
+            // Normally the page shows itself once it has drawn; this is the safety net.
+            let _ = w.show();
+        }
+    });
+}
+
+#[tauri::command]
+pub fn window_new(app: AppHandle, path: Option<String>) {
+    let st = app.state::<App>();
+    if let Some(p) = path {
+        st.open.lock().unwrap().push(p);
+    }
+    let id = st.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    new_window(&app, format!("files-{id}"));
+}
+
+#[tauri::command]
+pub fn take_open(app: AppHandle) -> Vec<String> {
+    std::mem::take(&mut *app.state::<App>().open.lock().unwrap())
+}
+
+#[tauri::command]
+pub fn take_reveal(app: AppHandle) -> Vec<PathBuf> {
+    std::mem::take(&mut *app.state::<App>().reveal.lock().unwrap())
+}
+
+#[tauri::command]
+pub fn show_copier(app: AppHandle, settings: Option<bool>) {
+    crate::show(&app, false);
+    if settings == Some(true) {
+        let _ = app.emit_to("main", "open-settings", ());
+    }
+}
+
+/// Shows files in the viewer window. It is made once and then kept for reuse.
+#[tauri::command]
+pub fn view_open(app: AppHandle, show: serde_json::Value) {
+    *app.state::<App>().viewing.lock().unwrap() = Some(show);
+    if let Some(w) = app.get_webview_window("viewer") {
+        let _ = w.unminimize();
+        let _ = app.emit_to("viewer", "view", ());
+        return;
+    }
+    std::thread::spawn(move || {
+        let _ = WebviewWindowBuilder::new(&app, "viewer", WebviewUrl::App("viewer.html".into()))
+            .title("Glide")
+            .background_color(ground(&app))
+            .inner_size(1080.0, 760.0)
+            .min_inner_size(560.0, 400.0)
+            .decorations(false)
+            .shadow(true)
+            .visible(false)
+            .center()
+            .build();
+    });
+}
+
+#[tauri::command]
+pub fn view_take(app: AppHandle) -> Option<serde_json::Value> {
+    app.state::<App>().viewing.lock().unwrap().clone()
+}
+
+/* Reading */
+
+#[derive(Serialize, Default)]
+pub struct Listing {
+    path: String,
+    names: Vec<String>,
+    sizes: Vec<u64>,
+    /// Milliseconds since 1970.
+    times: Vec<i64>,
+    /// 1 folder, 2 hidden, 4 link, 8 system, 16 read-only.
+    flags: Vec<u8>,
+    writable: bool,
+}
+
+pub fn ms(ft: i64) -> i64 {
+    ft / 10_000 - 11_644_473_600_000
+}
+
+/// Resolves what someone types into the address bar.
+fn resolve(s: &str) -> PathBuf {
+    let mut t = s.trim().trim_matches('"').replace('/', "\\");
+    while let Some(a) = t.find('%') {
+        let Some(b) = t[a + 1..].find('%') else { break };
+        let Some(v) = std::env::var_os(&t[a + 1..a + 1 + b]) else { break };
+        t.replace_range(a..a + b + 2, &v.to_string_lossy());
+    }
+    if let Some(r) = t.strip_prefix('~') {
+        t = format!("{}{r}", std::env::var("USERPROFILE").unwrap_or_default());
+    }
+    if t.len() == 2 && t.ends_with(':') {
+        t.push('\\');
+    }
+    t.into()
+}
+
+#[tauri::command(async)]
+pub fn list(path: String) -> Res<Listing> {
+    let p = resolve(&path);
+    if !p.is_absolute() {
+        return Err("This folder could not be found".into());
+    }
+    let mut l = Listing { writable: shell::writable(&p), ..Default::default() };
+    for e in std::fs::read_dir(&p).map_err(err)?.flatten() {
+        // On Windows this comes from the listing itself, not a second lookup.
+        let Ok(m) = e.metadata() else { continue };
+        let a = m.file_attributes();
+        let link = m.file_type().is_symlink();
+        let dir = a & 0x10 != 0;
+        l.names.push(e.file_name().to_string_lossy().into_owned());
+        l.sizes.push(m.file_size());
+        l.times.push(ms(m.last_write_time() as i64));
+        l.flags.push(dir as u8 | ((a & 2 != 0) as u8) << 1 | (link as u8) << 2 | ((a & 4 != 0) as u8) << 3 | ((a & 1 != 0) as u8) << 4 | ((!dir && film(&e.path(), m.file_size())) as u8) << 5);
+    }
+    l.path = p.display().to_string();
+    Ok(l)
+}
+
+/// Whether a .ts or .mts file is video. Both TypeScript and recordings use these
+/// names; recordings repeat the same byte at the start of every packet.
+fn film(p: &Path, size: u64) -> bool {
+    use std::io::Read;
+    if size < 188 || !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ts") || e.eq_ignore_ascii_case("mts")) {
+        return false;
+    }
+    let mut b = [0u8; 384];
+    let n = std::fs::File::open(p).and_then(|mut f| f.read(&mut b)).unwrap_or(0);
+    [(0, 188), (4, 192)].iter().any(|&(from, step)| n > from + step && (from..n).step_by(step).all(|i| b[i] == 0x47))
+}
+#[tauri::command(async)]
+pub fn is_film(path: PathBuf) -> bool {
+    film(&path, path.metadata().map_or(0, |m| m.len()))
+}
+
+/// What a finished job put into its folder: the names at the top level.
+#[tauri::command(async)]
+pub fn made(app: AppHandle, id: u32) -> Vec<PathBuf> {
+    let st = app.state::<App>();
+    let Some((job, dest)) = st.jobs.lock().unwrap().iter().find(|e| e.id == id).map(|e| (e.job.clone(), e.dest.clone())) else { return vec![] };
+    let all = job.created();
+    if !all.is_empty() {
+        return all.iter().map(|m| m.1.clone()).collect();
+    }
+    // Archives and converted pictures note what they made for undo.
+    let undo = st.undo.lock().unwrap();
+    match undo.last() {
+        Some(Undo::Create(v)) if v.iter().all(|p| p.parent() == Some(&dest)) => v.clone(),
+        _ => vec![],
+    }
+}
+
+/// Makes a file of the picture or text on the clipboard.
+#[tauri::command(async)]
+pub fn clip_save(app: AppHandle, dir: PathBuf) -> Res<Option<String>> {
+    let Some((kind, bytes)) = shell::clip_content() else { return Ok(None) };
+    let stamp = crate::pack::local_text(std::time::SystemTime::now());
+    let p = crate::tools::free(&dir, &format!("{} {}", if kind == "png" { "Picture" } else { "Text" }, stamp.replace('T', " ").replace(':', ".")), &format!(".{kind}"));
+    std::fs::write(&p, bytes).map_err(err)?;
+    let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    remember(&app, Undo::Create(vec![p]));
+    Ok(Some(name))
+}
+#[tauri::command(async)]
+pub fn eject(path: PathBuf) -> Res<()> {
+    shell::eject(&path)
+}
+
+#[derive(Serialize)]
+pub struct Place {
+    name: String,
+    path: String,
+    icon: &'static str,
+}
+#[derive(Serialize)]
+pub struct Drive {
+    name: String,
+    path: String,
+    total: u64,
+    free: u64,
+    removable: bool,
+}
+
+#[tauri::command(async)]
+pub fn places(app: AppHandle) -> (Vec<Place>, Vec<Drive>) {
+    app.state::<App>().index.sync_drives();
+    let p = app.path();
+    let known = [
+        ("Desktop", p.desktop_dir(), "desktop"),
+        ("Downloads", p.download_dir(), "downloads"),
+        ("Documents", p.document_dir(), "documents"),
+        ("Pictures", p.picture_dir(), "pictures"),
+        ("Music", p.audio_dir(), "music"),
+        ("Videos", p.video_dir(), "videos"),
+        ("Home", p.home_dir(), "home"),
+    ];
+    let places = known.into_iter().filter_map(|(n, d, icon)| Some(Place { name: n.into(), path: d.ok()?.display().to_string(), icon })).collect();
+    (places, shell::drives().into_iter().map(|(name, path, total, free, removable)| Drive { name, path, total, free, removable }).collect())
+}
+
+#[derive(Serialize)]
+pub struct Found {
+    paths: Vec<String>,
+    sizes: Vec<u64>,
+    times: Vec<i64>,
+    flags: Vec<u8>,
+    total: usize,
+    micros: u64,
+    indexing: bool,
+    indexed: usize,
+}
+
+#[tauri::command(async)]
+pub fn search(app: AppHandle, query: String, scope: Option<String>) -> Found {
+    let ix = &app.state::<App>().index;
+    let t = std::time::Instant::now();
+    let (hits, total) = ix.search(&query, scope.as_deref(), 1000);
+    let micros = t.elapsed().as_micros() as u64;
+    let mut f = Found { paths: vec![], sizes: vec![], times: vec![], flags: vec![], total, micros, indexing: ix.scanning(), indexed: ix.len() };
+    for h in hits {
+        f.paths.push(h.path);
+        f.sizes.push(h.size);
+        f.times.push(ms(h.mtime));
+        f.flags.push(h.flags);
+    }
+    f
+}
+
+/// Sizes of folders, straight from the index.
+#[tauri::command(async)]
+pub fn folder_sizes(app: AppHandle, paths: Vec<String>) -> Vec<Option<(u64, u64)>> {
+    let ix = &app.state::<App>().index;
+    paths.iter().map(|p| ix.folder_size(p)).collect()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Peek {
+    text: Option<String>,
+    size: u64,
+    modified: i64,
+    created: i64,
+}
+
+#[tauri::command(async)]
+pub fn peek(path: PathBuf, max: Option<u64>) -> Res<Peek> {
+    use std::io::Read;
+    let m = std::fs::metadata(&path).map_err(err)?;
+    let mut text = None;
+    if m.is_file() {
+        let mut b = Vec::new();
+        std::fs::File::open(&path).map_err(err)?.take(max.unwrap_or(256 << 10).min(16 << 20)).read_to_end(&mut b).map_err(err)?;
+        // Notepad and Excel still write UTF-16 at times.
+        if let Some(r) = b.strip_prefix(&[0xFF, 0xFE]) {
+            let w: Vec<u16> = r.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            text = Some(String::from_utf16_lossy(&w));
+        } else if !b.contains(&0) {
+            let b = b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&b);
+            text = Some(String::from_utf8_lossy(b).into_owned());
+        }
+    }
+    Ok(Peek { text, size: m.file_size(), modified: ms(m.last_write_time() as i64), created: ms(m.creation_time() as i64) })
+}
+
+#[derive(Default)]
+pub struct Watches(Mutex<HashMap<String, (HashSet<PathBuf>, Option<notify::RecommendedWatcher>)>>);
+
+/// Watches exactly these folders for one window.
+#[tauri::command(async)]
+pub fn watch(app: AppHandle, win: WebviewWindow, paths: Vec<PathBuf>) {
+    use notify::Watcher;
+    let st = app.state::<App>();
+    let mut all = st.watches.0.lock().unwrap();
+    let e = all.entry(win.label().to_string()).or_default();
+    let want: HashSet<PathBuf> = paths.into_iter().collect();
+    if e.0 == want && e.1.is_some() {
+        return;
+    }
+    let dirs = want.clone();
+    let mut w = notify::recommended_watcher(move |r: notify::Result<notify::Event>| {
+        let Ok(ev) = r else { return };
+        let hit: HashSet<&Path> = ev.paths.iter().filter_map(|p| p.parent()).filter(|p| dirs.contains(*p)).collect();
+        for d in hit {
+            let _ = win.emit_to(win.label(), "changed", d);
+        }
+    })
+    .ok();
+    if let Some(w) = &mut w {
+        for p in &want {
+            let _ = w.watch(p, notify::RecursiveMode::NonRecursive);
+        }
+    }
+    *e = (want, w);
+}
+
+/* Changing */
+
+#[tauri::command(async)]
+pub fn create(app: AppHandle, dir: PathBuf, name: String, folder: bool) -> Res<String> {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((a, b)) if !folder => (a.to_string(), format!(".{b}")),
+        _ => (name.clone(), String::new()),
+    };
+    for n in 1.. {
+        let name = if n == 1 { name.clone() } else { format!("{stem} ({n}){ext}") };
+        let p = dir.join(&name);
+        let r = if folder { std::fs::create_dir(&p) } else { std::fs::OpenOptions::new().write(true).create_new(true).open(&p).map(|_| ()) };
+        match r {
+            Ok(()) => {
+                remember(&app, Undo::Create(vec![p]));
+                return Ok(name);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(err(e)),
+        }
+    }
+    unreachable!()
+}
+
+/// Renames several items as one step, so undo reverts them together.
+#[tauri::command(async)]
+pub fn rename(app: AppHandle, pairs: Vec<(PathBuf, String)>) -> Res<()> {
+    let mut done = Vec::new();
+    let mut bad = None;
+    for (from, name) in pairs {
+        let to = from.with_file_name(&name);
+        if name.is_empty() || name.contains(['\\', '/']) {
+            bad = Some("That name has characters Windows does not allow".to_string());
+            break;
+        }
+        if from == to {
+            continue;
+        }
+        // Changing only upper and lower case is allowed.
+        let same = from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase();
+        if !same && to.symlink_metadata().is_ok() {
+            bad = Some(format!("{name} already exists"));
+            break;
+        }
+        match std::fs::rename(&from, &to) {
+            Ok(()) => done.push((from, to)),
+            Err(e) => {
+                bad = Some(err(e));
+                break;
+            }
+        }
+    }
+    if !done.is_empty() {
+        remember(&app, Undo::Rename(done));
+    }
+    bad.map_or(Ok(()), Err)
+}
+
+#[tauri::command(async)]
+pub fn delete(app: AppHandle, paths: Vec<PathBuf>, permanent: bool) -> u32 {
+    crate::remove(&app, paths, permanent).0
+}
+
+/// Takes back the last step, or with `redo`, repeats the last one taken back.
+#[tauri::command(async)]
+pub fn undo(app: AppHandle, redo: bool) -> Res<String> {
+    let st = app.state::<App>();
+    let (from, to) = if redo { (&st.redo, &st.undo) } else { (&st.undo, &st.redo) };
+    let Some(u) = from.lock().unwrap().pop() else { return Err(if redo { "Nothing to redo" } else { "Nothing to undo" }.into()) };
+    let (text, back) = revert(&app, u, if redo { "redone" } else { "undone" })?;
+    to.lock().unwrap().push(back);
+    Ok(text)
+}
+
+fn revert(app: &AppHandle, u: Undo, word: &str) -> Res<(String, Undo)> {
+    let count = |n: usize| if n == 1 { "1 item".to_string() } else { format!("{n} items") };
+    // Each step's opposite is again a step of the same four kinds.
+    Ok(match u {
+        Undo::Rename(v) => {
+            for (from, to) in v.iter().rev() {
+                if from.symlink_metadata().is_ok() && from.to_string_lossy().to_lowercase() != to.to_string_lossy().to_lowercase() {
+                    return Err("The old name is taken now".into());
+                }
+                std::fs::rename(to, from).map_err(err)?;
+            }
+            (format!("Rename {word}"), Undo::Rename(v.into_iter().map(|(a, b)| (b, a)).collect()))
+        }
+        Undo::Create(v) => {
+            let v: Vec<_> = v.into_iter().filter(|p| p.symlink_metadata().is_ok()).collect();
+            let text = format!("{} moved to the Recycle Bin", count(v.len()));
+            let out = ops::Binned::default();
+            if !v.is_empty() {
+                // To the Recycle Bin, never for good.
+                let job = ops::recycle(v, out.clone());
+                track(app, job.clone(), "Undo".into(), PathBuf::new());
+                job.wait();
+            }
+            (text, Undo::Recycle(out))
+        }
+        Undo::Recycle(v) => {
+            let v = v.lock().unwrap().clone();
+            let bad = ops::restore(&v);
+            if !bad.is_empty() {
+                return Err(format!("{} could not be restored", bad.len()));
+            }
+            (format!("{} restored", count(v.len())), Undo::Create(v.into_iter().map(|x| x.0).collect()))
+        }
+        Undo::Move(v) => {
+            let mut by: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+            for (from, to) in &v {
+                by.entry(from.parent().unwrap_or(Path::new("")).into()).or_default().push(to.clone());
+            }
+            for (dest, src) in by {
+                begin(app, src, dest, Op::Move, false)?.wait();
+            }
+            (format!("Move {word}"), Undo::Move(v.into_iter().map(|(a, b)| (b, a)).collect()))
+        }
+        Undo::Many(v) => {
+            let mut back = Vec::new();
+            for u in v.into_iter().rev() {
+                back.push(revert(app, u, word)?.1);
+            }
+            (format!("Sync {word}"), Undo::Many(back))
+        }
+    })
+}
+
+#[tauri::command(async)]
+pub fn bin_list() -> Vec<ops::BinItem> {
+    ops::bin_list()
+}
+#[tauri::command(async)]
+pub fn bin_restore(items: Vec<(PathBuf, PathBuf)>) -> Res<()> {
+    let bad = ops::restore(&items);
+    if bad.is_empty() { Ok(()) } else { Err(format!("{} could not be restored, because something with that name exists or the drive is missing", bad.len())) }
+}
+#[tauri::command(async)]
+pub fn bin_empty() {
+    ops::bin_empty()
+}
+/// Deletes items in the bin for good, together with their records.
+#[tauri::command(async)]
+pub fn bin_delete(app: AppHandle, bins: Vec<PathBuf>) {
+    let all = bins.iter().flat_map(|b| {
+        let n = b.file_name().unwrap_or_default().to_string_lossy().replacen("$R", "$I", 1);
+        [b.clone(), b.with_file_name(n)]
+    });
+    let job = Job::delete(&all.collect::<Vec<_>>());
+    let n = bins.len();
+    track(&app, job, if n == 1 { "1 item".into() } else { format!("{n} items") }, PathBuf::new());
+}
+
+/* Shell */
+
+#[tauri::command(async)]
+pub fn open_path(path: PathBuf, verb: Option<String>) -> Res<Option<String>> {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) && verb.is_none() {
+        if let Some(t) = ops::shortcut(&path).filter(|t| t.is_dir()) {
+            return Ok(Some(t.display().to_string()));
+        }
+    }
+    if verb.as_deref() == Some("explore") {
+        crate::catch::quiet();
+    }
+    ops::execute(&path, verb.as_deref().unwrap_or(""), "", path.parent()).map(|_| None)
+}
+
+#[tauri::command(async)]
+pub fn terminal(dir: PathBuf) -> Res<()> {
+    let arg = format!("-d \"{}\"", dir.display().to_string().trim_end_matches('\\').to_string() + if dir.parent().is_none() { "\\." } else { "" });
+    ops::execute(Path::new("wt.exe"), "", &arg, None).or_else(|_| ops::execute(Path::new("powershell.exe"), "", "", Some(&dir)))
+}
+
+#[tauri::command]
+pub fn properties(paths: Vec<PathBuf>) {
+    ops::properties(paths)
+}
+
+#[tauri::command(async)]
+pub fn menu_open(paths: Vec<PathBuf>, folder: Option<PathBuf>) -> Vec<menu::Entry> {
+    menu::open(paths, folder)
+}
+#[tauri::command(async)]
+pub fn menu_sub(handle: i64) -> Vec<menu::Entry> {
+    menu::sub(handle)
+}
+#[tauri::command(async)]
+pub fn menu_run(id: u32) {
+    menu::run(id)
+}
+#[tauri::command(async)]
+pub fn menu_close() {
+    menu::close()
+}
+
+#[tauri::command(async)]
+pub fn make_shortcut(paths: Vec<PathBuf>, dest: PathBuf) -> Res<()> {
+    for p in paths {
+        let n = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Drive".into());
+        let at = (1..).map(|i| dest.join(if i == 1 { format!("{n} - Shortcut.lnk") } else { format!("{n} - Shortcut ({i}).lnk") })).find(|p| !p.exists()).unwrap();
+        ops::make_shortcut(&p, &at)?;
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn elevated(win: WebviewWindow, kind: String, paths: Vec<PathBuf>, dest: PathBuf, name: String) -> Res<()> {
+    let h = win.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    ops::elevated(&kind, paths, dest, name, h)
+}
+
+/// Starts a system drag; drops on our own windows come back as drop events.
+#[tauri::command]
+pub fn drag_out(app: AppHandle, win: WebviewWindow, paths: Vec<PathBuf>) {
+    let _ = app.run_on_main_thread(move || {
+        ops::drag(&paths);
+        let _ = win.emit_to(win.label(), "dragend", ());
+    });
+}
+
+/// Ctrl and Shift at this moment, for deciding between copy and move.
+#[tauri::command]
+pub fn modifiers() -> (bool, bool) {
+    shell::modifiers()
+}
+
+#[tauri::command]
+pub fn same_drive(a: PathBuf, b: PathBuf) -> bool {
+    a.components().next().map(|c| c.as_os_str().to_ascii_lowercase()) == b.components().next().map(|c| c.as_os_str().to_ascii_lowercase())
+}
+
+/* Archives, using the tar that ships with Windows */
+
+#[tauri::command(async)]
+pub fn archive(app: AppHandle, paths: Vec<PathBuf>, extract: bool) -> Res<()> {
+    use std::os::windows::process::CommandExt;
+    let mut paths = paths;
+    if extract {
+        // Protected ones and RAR are read by Glide itself. All passwords are asked for before anything starts.
+        let (own, rest): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| crate::lock::has_ext(p, "rar") || crate::pack::locked(p));
+        if let Some(p) = own.iter().find(|p| crate::lock::key(p).is_none() && crate::pack::locked(p)) {
+            return Err(crate::lock::ask(p));
+        }
+        for p in own {
+            let to = p.parent().ok_or("Nothing to do here")?.to_path_buf();
+            crate::pack::pack_extract(app.clone(), p, vec![], to)?;
+        }
+        if rest.is_empty() {
+            return Ok(());
+        }
+        paths = rest;
+    }
+    let first = paths.first().ok_or("Nothing selected")?.clone();
+    let dir = first.parent().ok_or("Nothing to do here")?.to_path_buf();
+    let stem = first.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let free = |ext: &str| (1..).map(|i| dir.join(if i == 1 { format!("{stem}{ext}") } else { format!("{stem} ({i}){ext}") })).find(|p| !p.exists()).unwrap();
+    let tar = PathBuf::from(std::env::var("SystemRoot").unwrap_or("C:\\Windows".into())).join("System32\\tar.exe");
+    let title = first.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let runs: Vec<(std::process::Command, PathBuf)> = if extract {
+        paths
+            .iter()
+            .map(|p| {
+                let s = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                let out = (1..).map(|i| dir.join(if i == 1 { s.clone() } else { format!("{s} ({i})") })).find(|p| !p.exists()).unwrap();
+                std::fs::create_dir(&out).map_err(err)?;
+                let mut c = std::process::Command::new(&tar);
+                c.arg("-xf").arg(p).arg("-C").arg(&out);
+                Ok((c, out))
+            })
+            .collect::<Res<_>>()?
+    } else {
+        let out = free(".zip");
+        let mut c = std::process::Command::new(&tar);
+        c.arg("-a").arg("-cf").arg(&out).arg("-C").arg(&dir).arg("--");
+        c.args(paths.iter().filter_map(|p| p.file_name()));
+        vec![(c, out)]
+    };
+    let dest = dir.clone();
+    let made = runs.iter().map(|r| r.1.clone()).collect();
+    let job = Job::custom(Op::Archive, runs.len() as u64, move |job| {
+        for (mut c, out) in runs {
+            let name = out.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            job.step(0, &name);
+            const NO_WINDOW: u32 = 0x0800_0000;
+            let child = c.creation_flags(NO_WINDOW).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+            let Ok(mut child) = child else { return job.report(&out, "Windows' archive tool could not start") };
+            let ok = loop {
+                if job.stopping() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    // Only what this job was writing.
+                    let _ = if out.is_dir() { std::fs::remove_dir_all(&out) } else { std::fs::remove_file(&out) };
+                    return;
+                }
+                match child.try_wait() {
+                    Ok(Some(s)) => break s.success(),
+                    Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+                    Err(_) => break false,
+                }
+            };
+            if !ok {
+                job.report(&out, "The archive could not be completed. It may be damaged or protected by a password");
+            }
+            job.step(1, &name);
+        }
+    });
+    remember(&app, Undo::Create(made));
+    track(&app, job, title, dest);
+    Ok(())
+}

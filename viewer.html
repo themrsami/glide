@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Glide</title>
+    <link rel="stylesheet" href="/src/files.css" />
+  </head>
+  <body class="files">
+    <section class="viewer" id="viewer" tabindex="-1">
+      <header data-tauri-drag-region>
+        <div class="who2" data-tauri-drag-region><h2 id="name" class="cut" data-tauri-drag-region></h2><div id="meta" class="dim cut" data-tauri-drag-region></div></div>
+        <div id="tools" class="row"></div>
+        <div id="fixed" class="row"></div>
+        <nav class="row">
+          <button id="min" class="icon" aria-label="Minimize"><svg viewBox="0 0 16 16"><path d="M3.5 8h9" /></svg></button>
+          <button id="max" class="icon" aria-label="Maximize"><svg viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.5" /></svg></button>
+          <button id="close" class="icon" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8" /></svg></button>
+        </nav>
+      </header>
+      <div id="mid" class="mid"><div id="stage" class="stage-host"></div></div>
+      <div id="strip" class="strip"></div>
+    </section>
+    <div id="toast" role="status" hidden></div>
+    <script type="module" src="/src/viewer.ts"></script>
+  </body>
+</html>

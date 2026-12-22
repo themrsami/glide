@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Glide</title>
+<link rel="icon" href="data:,">
+<style>
+:root { color-scheme: light dark; --bg: light-dark(#e4e9e6, #182123); --card: light-dark(#f3f6f3, #212c2e); --raise: light-dark(#fff, #2b383a); --line: light-dark(#d0d9d5, #324143); --ink: light-dark(#1d2b2d, #e3eae6); --dim: light-dark(#566769, #96a7a6); --accent: light-dark(#2c5b60, #86b5b0); --on: light-dark(#f3f6f3, #152022); --bad: light-dark(#9a4636, #dd9383); font: 16px/1.45 system-ui, sans-serif; }
+* { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
+body { background: var(--bg); color: var(--ink); padding: max(18px, env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom)); max-width: 620px; margin: auto; display: grid; gap: 16px; }
+h1 { font-size: 24px; letter-spacing: -.02em; line-height: 1.2; } h2 { font-size: 18px; letter-spacing: -.01em; }
+.dim { color: var(--dim); } small { font-size: 14px; }
+section { background: var(--card); border-radius: 20px; padding: 18px; display: grid; gap: 12px; }
+button, .btn { font: inherit; font-weight: 600; border: 0; border-radius: 14px; min-height: 54px; padding: 0 18px; background: var(--raise); color: var(--ink); text-decoration: none; display: flex; align-items: center; justify-content: center; text-align: center; width: 100%; }
+button:active, .btn:active { transform: scale(.98); }
+.main { background: var(--accent); color: var(--on); }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.item { display: flex; align-items: center; gap: 12px; min-width: 0; color: inherit; text-decoration: none; padding: 6px 0; }
+.item > span { min-width: 0; flex: 1; display: grid; }
+.item b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item i { width: 48px; height: 48px; border-radius: 11px; background: var(--raise) center/cover; flex: none; display: grid; place-items: center; font: 700 12px system-ui; color: var(--accent); overflow: hidden; }
+.item img { width: 100%; height: 100%; object-fit: cover; }
+.item em { font-style: normal; font-weight: 600; color: var(--accent); }
+#bar { height: 12px; border-radius: 6px; background: var(--line); overflow: hidden; } #bar div { height: 100%; width: 0; background: var(--accent); border-radius: 6px; transition: width .2s; }
+#big { font-size: 46px; font-weight: 600; letter-spacing: -.04em; line-height: 1; font-variant-numeric: tabular-nums; }
+#facts, .num { font-variant-numeric: tabular-nums; } .bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<header><h1 id="pc">Glide</h1><p class="dim" id="sub">Connecting</p></header>
+<section id="work" hidden>
+  <div id="big">0%</div>
+  <div id="bar"><div></div></div>
+  <p id="facts" class="dim"></p>
+  <button id="again" hidden>Try again</button>
+</section>
+<section>
+  <div><h2>Send to the PC</h2><p class="dim" id="into"></p></div>
+  <button class="main" data-for="photos">Photos and videos</button>
+  <div class="two"><button data-for="files">Files</button><button data-for="folder">A folder</button></div>
+  <input type="file" id="photos" accept="image/*,video/*" multiple hidden>
+  <input type="file" id="files" multiple hidden>
+  <input type="file" id="folder" webkitdirectory multiple hidden>
+</section>
+<section id="get" hidden>
+  <div><h2>From the PC</h2><p class="dim" id="sum"></p></div>
+  <a class="btn main" id="all" href="zip">Save everything</a>
+  <div id="items"></div>
+</section>
+<p class="dim" style="text-align:center"><small>Keep this page open while files are on their way.</small></p>
+<script>
+const $ = (i) => document.getElementById(i);
+const size = (b) => { const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (b >= 1000 && i < 4) b /= 1024, i++; return (i && b < 10 ? b.toFixed(1) : Math.round(b)) + " " + u[i]; };
+const many = (n) => n.toLocaleString() + (n === 1 ? " file" : " files");
+const visit = Math.random().toString(36).slice(2);
+
+async function list() {
+  try {
+    const l = await (await fetch("list")).json();
+    $("pc").textContent = l.pc;
+    $("sub").textContent = "Connected directly, without the internet";
+    $("into").textContent = "Saved in " + l.folder;
+    $("get").hidden = !l.items.length;
+    if (!l.items.length) return;
+    const n = l.items.reduce((a, x) => a + x.count, 0), b = l.items.reduce((a, x) => a + x.size, 0);
+    $("sum").textContent = l.ready ? many(n) + ", " + size(b) : "Counting";
+    const one = l.items.length === 1 && !l.items[0].dir;
+    $("all").hidden = one || !l.ready;
+    $("all").textContent = "Save everything as one ZIP";
+    $("items").replaceChildren(...(l.ready ? l.items : []).filter((x) => x.dir || x.at !== null).slice(0, 500).map((x, k) => {
+      const a = document.createElement("a");
+      a.className = "item";
+      a.href = x.dir ? "zip?top=" + k : "file/" + x.at + "/" + encodeURIComponent(x.name);
+      a.setAttribute("download", "");
+      const i = document.createElement("i");
+      if (x.picture) { const m = new Image(); m.loading = "lazy"; m.alt = ""; m.src = "small/" + x.at; m.onerror = () => i.textContent = "IMG"; i.append(m); }
+      else i.textContent = x.dir ? "ZIP" : (x.name.includes(".") ? x.name.split(".").pop().slice(0, 4).toUpperCase() : "FILE");
+      const s = document.createElement("span"), t = document.createElement("b"), d = document.createElement("small");
+      t.textContent = x.name; d.className = "dim num"; d.textContent = (x.dir ? many(x.count) + ", " : "") + size(x.size);
+      s.append(t, d);
+      const g = document.createElement("em"); g.textContent = "Save";
+      a.append(i, s, g);
+      return a;
+    }));
+    if (!l.ready) setTimeout(list, 500);
+  } catch {
+    $("sub").textContent = "The PC doesn't answer. Is it still sharing, and are both in the same Wi-Fi?";
+    $("sub").className = "bad";
+    setTimeout(list, 3000);
+  }
+}
+list();
+
+/* Sending: small files many at a time, large ones in pieces, four requests at once */
+const PIECE = 24 << 20, PACK = 12 << 20, MOST = 250, LINES = 4;
+let packs = [], total = 0, count = 0, sent = 0, live = new Map(), begun = 0, running = 0, failed = [], marks = [], next = 0;
+const text = new TextEncoder();
+function piece(f, id, at, len) {
+  const h = text.encode(JSON.stringify({ id, path: f.webkitRelativePath || f.name, size: f.size, time: f.lastModified / 1000, at, len }));
+  return [new Uint32Array([h.length]).buffer, h, at || len !== f.size ? f.slice(at, at + len) : f];
+}
+function add(files) {
+  if (!files.length) return;
+  if (!running && !packs.length && !failed.length) total = count = sent = 0, begun = performance.now(), marks = [];
+  let open = { parts: [], bytes: 0, n: 0 };
+  const shut = () => { if (open.n) packs.push(open); open = { parts: [], bytes: 0, n: 0 }; };
+  for (const f of files) {
+    const id = visit + "-" + next++;
+    total += f.size; count++;
+    if (f.size > PIECE) { for (let at = 0; at < f.size; at += PIECE) { const len = Math.min(PIECE, f.size - at); packs.push({ parts: piece(f, id, at, len), bytes: len, n: 1 }); } continue; }
+    if (open.n && (open.bytes + f.size > PACK || open.n >= MOST)) shut();
+    open.parts.push(...piece(f, id, 0, f.size)); open.bytes += f.size; open.n++;
+  }
+  shut();
+  $("work").hidden = false; $("again").hidden = true;
+  scrollTo({ top: 0, behavior: "smooth" });
+  while (running < LINES && packs.length) run();
+  drawn = 0;
+  show();
+}
+async function run() {
+  running++;
+  while (packs.length) {
+    const p = packs.shift();
+    let ok = false, why = "";
+    for (let n = 0; n < 5 && !ok; n++) {
+      if (n) await new Promise((r) => setTimeout(r, 600 * n));
+      [ok, why] = await post(p);
+      if (!ok && why) break;
+    }
+    live.delete(p);
+    if (ok) sent += p.bytes; else failed.push(p), $("facts").dataset.why = why || "The connection was lost.";
+    show();
+  }
+  running--;
+  show();
+}
+const post = (p) => new Promise((done) => {
+  const x = new XMLHttpRequest();
+  x.open("POST", "up");
+  x.upload.onprogress = (e) => { live.set(p, Math.min(e.loaded, p.bytes)); show(); };
+  x.onload = () => done([x.status === 200, x.status === 200 ? "" : x.responseText]);
+  x.onerror = x.ontimeout = x.onabort = () => (live.set(p, 0), done([false, ""]));
+  x.send(new Blob(p.parts));
+});
+let drawn = 0;
+function show() {
+  const now = performance.now(), end = !running && !packs.length;
+  if (now - drawn < 120 && !end) return;
+  drawn = now;
+  const got = sent + [...live.values()].reduce((a, b) => a + b, 0);
+  const part = total ? got / total : end ? 1 : 0;
+  marks.push([now, got]); while (marks.length > 2 && now - marks[0][0] > 4000) marks.shift();
+  const speed = (got - marks[0][1]) / Math.max(.2, (now - marks[0][0]) / 1000);
+  const bar = $("bar").firstElementChild, f = $("facts");
+  f.className = "dim";
+  if (end && failed.length) {
+    $("big").textContent = "Stopped"; f.className = "bad"; f.textContent = f.dataset.why; $("again").hidden = false;
+  } else if (end) {
+    const s = (now - begun) / 1000;
+    $("big").textContent = "Done"; bar.style.width = "100%";
+    f.textContent = many(count) + ", " + size(total) + " in " + (s < 10 ? s.toFixed(1) : Math.round(s)) + " s" + (total > 1e6 ? ", " + size(total / Math.max(.1, s)) + "/s" : "");
+  } else {
+    $("big").textContent = Math.floor(part * 100) + "%"; bar.style.width = part * 100 + "%";
+    const left = speed > 0 ? (total - got) / speed : 0;
+    f.textContent = many(count) + ", " + size(got) + " of " + size(total) + (speed > 1000 ? ", " + size(speed) + "/s" : "") + (left > 2 ? ", " + (left < 90 ? Math.round(left) + " s" : Math.round(left / 60) + " min") + " left" : "");
+  }
+}
+$("again").onclick = () => { packs.push(...failed.splice(0)); $("again").hidden = true; while (running < LINES && packs.length) run(); show(); };
+for (const b of document.querySelectorAll("[data-for]")) b.onclick = () => $(b.dataset.for).click();
+for (const i of document.querySelectorAll("input")) i.onchange = () => { add([...i.files]); i.value = ""; };
+addEventListener("beforeunload", (e) => { if (running) e.preventDefault(); });
+</script>
+</body>
+</html>

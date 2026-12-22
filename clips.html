@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Glide clipboard</title>
+    <link rel="stylesheet" href="/src/clips.css" />
+  </head>
+  <body>
+    <header data-tauri-drag-region>
+      <label class="seek"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4" /><path d="m10 10 3.5 3.5" /></svg><input id="find" spellcheck="false" placeholder="Search what you copied" aria-label="Search what you copied" /></label>
+      <button id="stay" class="icon" title="Keep this window open" aria-label="Keep this window open"><svg viewBox="0 0 16 16"><path d="M6 2.500h4l-.5 4 2.500 2.500H4l2.500-2.500zM8 9v4.500" /></svg></button>
+      <button id="menu" class="icon" title="More" aria-label="More"><svg viewBox="0 0 16 16"><path d="M3.500 8h.1M8 8h.1M12.500 8h.1" /></svg></button>
+    </header>
+    <nav id="tabs" role="tablist"></nav>
+    <main id="list" tabindex="-1" role="listbox" aria-label="Copied things" aria-multiselectable="true"></main>
+    <footer id="foot"></footer>
+    <div id="toast" role="status" hidden></div>
+    <script type="module" src="/src/clips.ts"></script>
+  </body>
+</html>

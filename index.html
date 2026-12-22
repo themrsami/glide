@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Glide</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <header class="bar" data-tauri-drag-region>
+      <svg class="mark" viewBox="0 0 34 26" aria-hidden="true"><path d="M2 6a3 3 0 0 1 3-3h7l3 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z" /><path class="tip" d="M8 15 26 9l-6 12-3-4z" /></svg>
+      <span class="word">Glide</span>
+      <nav>
+        <button id="gear" class="icon" aria-label="Settings" title="Settings">
+          <svg viewBox="0 0 16 16"><path d="M2 4.5h6M12 4.5h2M2 11.5h2M8 11.5h6" /><circle cx="10" cy="4.5" r="1.8" /><circle cx="6" cy="11.5" r="1.8" /></svg>
+        </button>
+        <button id="min" class="icon" aria-label="Minimize"><svg viewBox="0 0 16 16"><path d="M3.5 8h9" /></svg></button>
+        <button id="close" class="icon" aria-label="Close"><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8" /></svg></button>
+      </nav>
+    </header>
+
+    <main id="home">
+      <section id="doom" class="ask doom" role="alertdialog" aria-labelledby="doom-title" hidden>
+        <strong id="doom-title"></strong><p class="dim">This can't be undone.</p>
+        <div class="row"><button id="doom-yes" class="btn danger">Delete</button><button id="doom-no" class="btn">Cancel</button></div>
+      </section>
+      <section id="active"></section>
+
+      <section id="drop" class="drop">
+        <canvas></canvas>
+        <div class="drop-text">
+          <h1>Drop files or folders</h1>
+          <p>Any size, any number</p>
+          <div class="row">
+            <button id="pick-files" class="btn">Choose files</button>
+            <button id="pick-folder" class="btn">Choose folder</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="stage" class="stage" hidden>
+        <div class="stage-head">
+          <div><h2 id="stage-title"></h2><p id="stage-sub" class="dim cut"></p></div>
+          <button id="stage-x" class="icon" aria-label="Discard selection"><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8" /></svg></button>
+        </div>
+        <div class="label">Destination</div>
+        <div id="dests" class="dests" role="radiogroup" aria-label="Destination"></div>
+        <div class="stage-foot">
+          <div class="seg" role="radiogroup" aria-label="Action">
+            <button id="op-copy" role="radio" aria-checked="true">Copy</button><button id="op-move" role="radio" aria-checked="false">Move</button>
+          </div>
+          <button id="go" class="btn primary" disabled>Copy</button>
+        </div>
+      </section>
+
+      <section id="nudge" class="nudge" hidden>
+        <div><strong>Make Glide your default</strong><p class="dim">Ctrl+V and Delete in File Explorer will use Glide.</p></div>
+        <button id="nudge-on" class="btn">Turn on</button>
+      </section>
+
+      <section id="past" hidden>
+        <div class="past-head"><span class="label">Recent</span><button id="clear" class="link">Clear</button></div>
+        <div id="rows"></div>
+      </section>
+    </main>
+
+    <main id="prefs" hidden>
+      <div class="prefs-head">
+        <button id="back" class="icon" aria-label="Back"><svg viewBox="0 0 16 16"><path d="M9.5 3.5 5 8l4.5 4.5" /></svg></button>
+        <h2>Settings</h2>
+      </div>
+      <div class="pref col">
+        <strong>Theme</strong>
+        <div id="themes" class="seg wide" role="radiogroup" aria-label="Theme"></div>
+        <div id="accents" class="accents" role="radiogroup" aria-label="Accent color"></div>
+      </div>
+      <label class="pref">
+        <span><strong>Default for pasting and deleting</strong><span class="dim">Ctrl+V and Delete in File Explorer and on the desktop use Glide. Also adds “Paste with Glide” to the right-click menu and starts Glide with Windows.</span></span>
+        <input id="set-default" type="checkbox" role="switch" />
+      </label>
+      <label class="pref">
+        <span><strong>Open folders in Glide</strong><span class="dim">Folders you open anywhere in Windows, and Win+E, use Glide instead of File Explorer.</span></span>
+        <input id="set-open" type="checkbox" role="switch" />
+      </label>
+      <label class="pref">
+        <span><strong>Taskbar button opens Glide</strong><span class="dim">The File Explorer button on the taskbar opens Glide. Turn it off to get File Explorer back.</span></span>
+        <input id="set-taskbar" type="checkbox" role="switch" />
+      </label>
+      <label class="pref">
+        <span><strong>Open media and documents in Glide</strong><span class="dim">Photos, videos, music, PDF and Markdown files opened from Glide use its own viewer.</span></span>
+        <input id="set-viewer" type="checkbox" role="switch" />
+      </label>
+      <label class="pref">
+        <span><strong>Glide's folders beside Open and Save windows</strong><span class="dim">When another program asks for a file, a small bar next to its window lists the folders open in Glide. A click takes the window there.</span></span>
+        <input id="set-dock" type="checkbox" role="switch" />
+      </label>
+      <label class="pref">
+        <span><strong>Remember what I copy</strong><span class="dim">Text, pictures and files, for 30 days, encrypted on this PC. Passwords from password managers are left out. Opens with Ctrl+Alt+V.</span></span>
+        <input id="set-clip" type="checkbox" role="switch" />
+      </label>
+      <label class="pref">
+        <span><strong>Win+V opens Glide's clipboard</strong><span class="dim">Instead of the one of Windows. Also starts Glide with Windows.</span></span>
+        <input id="set-winv" type="checkbox" role="switch" />
+      </label>
+      <div class="pref col">
+        <label class="pref-in">
+          <span><strong>Keep earlier versions of files</strong><span class="dim">Each change is kept, whichever program made it. For documents, code and other files up to 25 MB, not photos and videos. Takes 2 GB at most.</span></span>
+          <input id="set-history" type="checkbox" role="switch" />
+        </label>
+        <div id="history" class="chips"></div>
+      </div>
+      <label class="pref">
+        <span><strong>Find words in photos</strong><span class="dim">Photos are read slowly in the background, only while the PC is plugged in. Everything stays on this PC.</span><span id="photo-state" class="dim"></span></span>
+        <input id="set-photos" type="checkbox" role="switch" />
+      </label>
+      <label class="pref">
+        <span><strong>Check every copy</strong><span class="dim">Reads each copy back from the drive and compares it with the original. Takes longer. When moving, the original is only deleted after this.</span></span>
+        <input id="set-verify" type="checkbox" role="switch" />
+      </label>
+      <label class="pref">
+        <span><strong>Close when finished</strong><span class="dim">Only when the window opened by itself and nothing went wrong.</span></span>
+        <input id="set-auto" type="checkbox" role="switch" />
+      </label>
+      <fieldset class="pref col">
+        <legend><strong>When a file already exists</strong></legend>
+        <div id="policies" class="choices"></div>
+      </fieldset>
+      <p class="dim note">Folders that need administrator rights are left to File Explorer, so you still get its permission prompt.</p>
+    </main>
+
+    <div id="toast" role="status" hidden></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

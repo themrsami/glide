@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Glide Setup",
+  "version": "0.14.0",
+  "identifier": "app.glide.setup",
+  "build": { "frontendDist": "ui" },
+  "app": { "withGlobalTauri": true, "windows": [], "security": { "csp": "default-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src ipc: http://ipc.localhost" } },
+  "bundle": { "active": false, "publisher": "Usama", "copyright": "MIT License", "shortDescription": "Glide Setup", "icon": ["icons/32x32.png", "icons/icon.png", "icons/icon.ico"] }
+}

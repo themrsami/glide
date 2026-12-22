@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = ["engine", "src-tauri", "setup"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

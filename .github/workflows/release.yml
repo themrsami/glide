@@ -1,0 +1,50 @@
+name: Release
+
+# A version tag builds the installer from exactly this code and puts it into a draft release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.30.1
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: rustup update stable
+      - run: pnpm install --frozen-lockfile
+      - run: cargo test --release -p glide-engine
+      - run: ./scripts/release.ps1
+        shell: pwsh
+      # The one file has to install and remove Glide by itself on a clean PC.
+      - name: Try the installer
+        shell: pwsh
+        run: |
+          $dir = "$env:LOCALAPPDATA\Glide"
+          New-Item -ItemType Directory clean | Out-Null
+          Copy-Item release\*.exe clean\setup.exe
+          $p = Start-Process clean\setup.exe '/S' -PassThru -Wait
+          if ($p.ExitCode -or -not (Test-Path "$dir\glide.exe")) { throw "install failed: $($p.ExitCode)" }
+          Start-Process "$dir\uninstall.exe" '/S'
+          for ($i = 0; (Test-Path $dir) -and $i -ne 30; $i++) { Start-Sleep 1 }
+          if (Test-Path $dir) { throw 'uninstall left files behind' }
+      # Lets anyone prove that the download came from this repository:
+      # gh attestation verify Glide-Setup-x.y.z.exe --repo themrsami/glide
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: release/*.exe
+      - run: gh release create $env:GITHUB_REF_NAME (Get-ChildItem release).FullName --draft --title "Glide $($env:GITHUB_REF_NAME)" --notes-file docs/release-notes.md
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}

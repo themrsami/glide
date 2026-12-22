@@ -1,0 +1,44 @@
+[package]
+name = "glide"
+version = "0.14.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+glide-engine = { path = "../engine" }
+tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
+notify = "8"
+png = "0.17"
+jpeg-encoder = "0.6"
+calamine = { version = "0.40.0", features = ["chrono"] }
+sha2 = "0.10"
+md-5 = "0.10"
+blake3 = "1"
+base64 = "0.22"
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+winreg = "0.55"
+windows-core = "0.61"
+windows = { version = "0.61", features = [
+  "Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_Power", "Win32_System_JobObjects", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Cryptography",
+  "Win32_System_Com", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_IO", "Win32_System_DataExchange", "Win32_System_LibraryLoader",
+  "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant",
+  "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem",
+  "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Graphics_Imaging", "Win32_System_Com_StructuredStorage", "Win32_System_RestartManager", "Win32_NetworkManagement_WNet", "Win32_System_SystemServices", "Win32_System_Registry", "Win32_UI_Controls", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging",
+  "Win32_Storage_IndexServer", "Win32_System_Time", "Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr",
+  "Media_Transcoding", "Media_MediaProperties", "Media_Core", "Storage", "Storage_Search", "Storage_Streams",
+] }
+zip = { version = "9", default-features = false, features = ["aes-crypto", "deflate"] }
+lopdf = { version = "0.48.0", default-features = false }
+regex = "1.13.2"
+windows-future = "0.2"
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["aes256", "bzip2", "ppmd", "deflate"] }
+office-crypto = "0.4.0"
+rars = { version = "0.13.5", default-features = false, features = ["encryption", "parallel", "cjk-names"] }
+crc32fast = "1"
+qrcode = { version = "0.14", default-features = false }
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
