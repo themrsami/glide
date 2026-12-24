@@ -7,12 +7,15 @@ import { button, el, toast } from "./jobs";
 import { better, develop, isPlain, Lamp, PLAIN, sharpStep, type Light } from "./light";
 import { leave, saveFile, stamp } from "./save";
 import { ext, tool, type Extra, type Seen } from "./view";
+import { BRUSHES, dab, type Brush, type Stroke } from "./retouch";
+import { face, likeness, readWords, smoothOver, study, toLines, type Line, type Type } from "./words";
 
 type Pt = [x: number, y: number];
 interface Rect { x: number; y: number; w: number; h: number }
 /** Changes to the pixels: something hidden, or a piece filled in by Remove. */
-type Fix = { how: "blur" | "pixels" | "solid"; area: Pt[] } | { how: "patch"; pic: HTMLCanvasElement; x: number; y: number };
-interface Mark { id: number; kind: "pen" | "marker" | "shape" | "text"; pts: Pt[]; closed?: boolean; colour: string; width: number; text?: string; turn?: number; flip?: boolean }
+type Patch = { how: "patch"; pic: HTMLCanvasElement; x: number; y: number; /** The line of text that was here. */ line?: number };
+type Fix = { how: "blur" | "pixels" | "solid"; area: Pt[] } | Patch;
+interface Mark { id: number; kind: "pen" | "marker" | "shape" | "text"; pts: Pt[]; closed?: boolean; colour: string; width: number; text?: string; turn?: number; flip?: boolean; /** Text in place of a line of the picture, in letters like its own. */ type?: Pick<Type, "font" | "weight" | "italic" | "space" | "rtl">; line?: number }
 interface State {
   turn: number; angle: number; flip: boolean;
   /** Measured from the middle of the picture, after turning. */
@@ -21,7 +24,7 @@ interface State {
   auto: boolean;
   light: Light; fixes: Fix[]; marks: Mark[];
 }
-type Tool = "crop" | "light" | "draw" | "hide" | "remove";
+type Tool = "crop" | "light" | "draw" | "words" | "hide" | "retouch" | "remove";
 
 const FACE = '"Hanken Grotesk Variable", "Segoe UI", sans-serif';
 const INKS = ["#b5472f", "#d9962b", "#2c5b60", "#3f6ea3", "#1d2b2d", "#ffffff"];
@@ -32,7 +35,9 @@ const ICON: Record<Tool, [string, string]> = {
   crop: ["Crop", '<path d="M4.500 1.500v10h10M1.500 4.500h10v10"/>'],
   light: ["Light", '<circle cx="8" cy="8" r="2.800"/><path d="M8 1.500v1.700M8 12.800v1.700M1.500 8h1.700M12.800 8h1.700M3.400 3.400l1.200 1.200M11.400 11.400l1.200 1.200M3.400 12.600l1.200-1.200M11.400 4.600l1.200-1.200"/>'],
   draw: ["Draw", '<path d="m3 13 .8-3.200 7-7 2.400 2.400-7 7z"/>'],
+  words: ["Edit text", '<path d="M2.500 5V2.500h8V5M6.500 2.500v10M4.800 12.500h3.400M12.500 6.500v7M11.200 6h2.600M11.200 14h2.600"/>'],
   hide: ["Hide", '<path d="M2.500 2.500h11v11h-11zM2.500 8h11M8 2.500v11"/>'],
+  retouch: ["Retouch", '<path d="m3 9.500 6.500-6.500a2.500 2.500 0 0 1 3.500 3.500L6.500 13A2.500 2.500 0 0 1 3 9.500zM6.200 6.300l3.500 3.500M8 8h.01"/>'],
   remove: ["Remove", '<path d="m8.500 3 4.500 4.500-5.500 5.500H5L2.500 10.500zM5.500 6l4.500 4.500M8 13h5.500"/>'],
 };
 const rad = Math.PI / 180;
@@ -46,7 +51,20 @@ const bounds = (p: Pt[]): Rect => {
 const corners = (r: Rect): Pt[] => [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]];
 const has = (b: Uint8Array, word: string, most: number) => new TextDecoder("latin1").decode(b.subarray(0, most)).includes(word);
 
-async function open(i: Seen): Promise<{ pic: HTMLCanvasElement; bytes: Uint8Array | null }> {
+/** Sets the letters of a text. Gives how far they stand below the middle of their line, as on a web page. */
+function lettering(g: CanvasRenderingContext2D, m: Mark) {
+  if (!m.type) return (g.font = `620 ${m.width}px ${FACE}`), (g.textBaseline = "middle"), 0;
+  g.font = face(m.type, m.width);
+  g.letterSpacing = `${m.type.space * m.width}px`;
+  g.textBaseline = "alphabetic";
+  g.textRendering = "optimizeLegibility"; // spaces as wide as while typing
+  g.direction = m.type.rtl ? "rtl" : "ltr";
+  g.textAlign = m.type.rtl ? "right" : "left";
+  const b = g.measureText("x");
+  return (b.fontBoundingBoxAscent - b.fontBoundingBoxDescent) / 2;
+}
+
+export async function open(i: Seen): Promise<{ pic: HTMLCanvasElement; bytes: Uint8Array | null }> {
   if (/^(heic|tiff?)$/.test(ext(i.name))) {
     const b = await invoke<ArrayBuffer>("photo_open", { path: i.path });
     const v = new DataView(b);
@@ -64,8 +82,8 @@ async function open(i: Seen): Promise<{ pic: HTMLCanvasElement; bytes: Uint8Arra
   return { pic, bytes };
 }
 
-/** Fills `box` with the editor. `x` is the viewer's link to what it shows; `shut` goes back to the plain view. */
-export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () => void) {
+/** Fills `box` with the editor. `x` is the viewer's link to what it shows; `shut` goes back to the plain view. `start` opens it at the text, with what was read already. */
+export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () => void, start?: { /** Places in parts of a hundred. */ lines: Line[]; /** Urdu was looked for too. */ whole: boolean; pick?: number }) {
   const known = await stamp(i.path);
   const { pic: source, bytes } = await open(i);
   if (!box.isConnected) return;
@@ -244,9 +262,8 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
       g.translate(...m.pts[0]);
       if (m.flip) g.scale(-1, 1);
       g.rotate(-(m.turn ?? 0));
-      g.font = `620 ${m.width}px ${FACE}`;
-      g.textBaseline = "middle";
-      m.text!.split("\n").forEach((t, k) => g.fillText(t, 0, (k + 0.5) * m.width * 1.25));
+      const low = lettering(g, m);
+      m.text!.split("\n").forEach((t, k) => g.fillText(t, 0, (k + 0.5) * m.width * 1.25 + low));
     } else {
       g.beginPath();
       g.moveTo(...m.pts[0]);
@@ -269,12 +286,12 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
       return corners({ x: r.x - d, y: r.y - d, w: r.w + 2 * d, h: r.h + 2 * d });
     }
     c.save();
-    c.font = `620 ${m.width}px ${FACE}`;
+    lettering(c, m);
     const l = m.text!.split("\n");
     const [w, h] = [Math.max(...l.map((t) => c.measureText(t).width)), l.length * m.width * 1.25];
     c.restore();
     const a = m.turn ?? 0;
-    return corners({ x: 0, y: 0, w, h }).map(([px, py]) => {
+    return corners({ x: m.type?.rtl ? -w : 0, y: 0, w, h }).map(([px, py]) => {
       const [qx, qy] = [px * Math.cos(a) + py * Math.sin(a), py * Math.cos(a) - px * Math.sin(a)];
       return out([m.pts[0][0] + (m.flip ? -qx : qx), m.pts[0][1] + qy]);
     });
@@ -306,14 +323,38 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
     c.imageSmoothingQuality = "high";
     c.drawImage(before ? source : lit(), 0, 0, W, H);
     if (!before) {
+      const p = stroke && dab(pixels(), stroke, Math.min(1, l.k * d));
+      if (p) c.drawImage(shine(p), p.x, p.y, p.w, p.h);
       for (const m of s.marks) if (m.id !== typing) inkTo(c, m);
       if (live) inkTo(c, live);
-      if (brush.length) (c.globalAlpha = 0.5), inkTo(c, { id: 0, kind: "pen", pts: brush, colour: "#b5472f", width: size.remove * unit });
+      if (brush.length) (c.globalAlpha = 0.5), inkTo(c, { id: 0, kind: "pen", pts: brush, colour: "#b5472f", width: girth() });
     }
     c.restore();
     c.save();
     if (mode === "crop") frameOn(l);
     c.lineWidth = 1.5;
+    if (mode === "words" && !before) for (const q of free()) {
+      const d = q.r.h * 0.12;
+      c.beginPath();
+      corners({ x: q.r.x - d, y: q.r.y - d, w: q.r.w + 2 * d, h: q.r.h + 2 * d }).map((p) => out(p)).forEach((p, k) => (k ? c.lineTo(l.x + p[0] * l.k, l.y + p[1] * l.k) : c.moveTo(l.x + p[0] * l.k, l.y + p[1] * l.k)));
+      c.closePath();
+      c.fillStyle = c.strokeStyle = "#2f93a3";
+      c.globalAlpha = q.id === over ? 0.3 : 0.12;
+      c.fill();
+      c.globalAlpha = q.id === over ? 1 : 0.55;
+      c.stroke();
+      c.globalAlpha = 1;
+    }
+    if (mode === "retouch" && kind_ === "clone" && aim && !before) {
+      const p = out(shift ? [here[0] - shift[0], here[1] - shift[1]] : aim);
+      const [x, y] = [l.x + p[0] * l.k, l.y + p[1] * l.k];
+      c.strokeStyle = "#fff";
+      c.shadowColor = "#000";
+      c.shadowBlur = 3;
+      c.beginPath();
+      c.moveTo(x - 9, y), c.lineTo(x + 9, y), c.moveTo(x, y - 9), c.lineTo(x, y + 9);
+      c.stroke();
+    }
     if (pending) {
       c.setLineDash([5, 4]);
       c.strokeStyle = "#fff";
@@ -321,7 +362,7 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
       c.shadowBlur = 3;
       c.strokeRect(l.x + pending.x * l.k, l.y + pending.y * l.k, pending.w * l.k, pending.h * l.k);
     }
-    const m = mode === "draw" && s.marks.find((q) => q.id === picked && q.id !== typing);
+    const m = (mode === "draw" || mode === "words") && s.marks.find((q) => q.id === picked && q.id !== typing);
     if (m) {
       c.setLineDash([5, 4]);
       c.strokeStyle = getComputedStyle(main).color;
@@ -349,6 +390,13 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
       c.stroke();
     }
     c.shadowColor = "#0008";
+    if (grab) {
+      c.font = `600 13px ${FACE}`;
+      c.textAlign = "center";
+      c.fillStyle = "#fff";
+      c.shadowBlur = 5;
+      c.fillText(`${Math.round(s.crop.w)} × ${Math.round(s.crop.h)}`, r.x + r.w / 2, r.y + r.h - 14);
+    }
     c.shadowBlur = 4;
     c.strokeStyle = "#fff";
     c.lineWidth = 1.5;
@@ -472,7 +520,24 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
   let pen: "move" | "pen" | "marker" | "line" | "arrow" | "box" | "oval" | "text" = "pen";
   let colour = INKS[0];
   let how: "blur" | "pixels" | "solid" = "blur";
-  const size = { draw: 5, text: 45, remove: 40 };
+  const size = { draw: 5, text: 45, remove: 40, retouch: 30 };
+  let kind_: Brush = "heal";
+  let strength = 50;
+  let stroke: Stroke | null = null;
+  /** Where Clone takes from, and how far from there it paints once it has begun. */
+  let aim: Pt | null = null;
+  let shift: Pt | null = null;
+  let here: Pt = [0, 0];
+  const brushing = () => mode === "remove" || mode === "retouch";
+  /** The brush in the picture's own pixels. */
+  const girth = () => (mode === "retouch" ? size.retouch : size.remove) * unit;
+  let glow: Lamp | null = null;
+  /** A piece being painted, in the light of the rest. */
+  const shine = (p: NonNullable<ReturnType<typeof dab>>) => {
+    if (isPlain(s.light)) return p.pic;
+    (glow ??= new Lamp()).load(p.pic);
+    return glow.draw(s.light, Math.max(1, (sharpStep(W, H) * p.pic.width) / p.w), [p.x / W, p.y / H, p.w / W, p.h / H]);
+  };
   const chosen = () => s.marks.find((m) => m.id === picked);
   const hit = (m: MouseEvent) => {
     const p = toView(spot(m));
@@ -531,6 +596,7 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
       const l = lay();
       const p = out(now.pts[0]);
       Object.assign(f.style, { left: `${l.x + p[0] * l.k}px`, top: `${l.y + p[1] * l.k}px`, fontSize: `${now.width * l.k}px`, color: now.colour, rotate: `${theta() - (m.turn ?? 0)}rad`, width: "0", height: "0" });
+      if (now.type) Object.assign(f.style, { fontFamily: now.type.font, fontWeight: String(now.type.weight), fontStyle: now.type.italic ? "italic" : "normal", letterSpacing: `${now.type.space}em`, ...(now.type.rtl && { direction: "rtl", translate: "-100% 0", transformOrigin: "100% 0" }) });
       f.style.width = `${Math.max(40, f.scrollWidth + now.width * l.k * 0.4)}px`;
       f.style.height = `${f.scrollHeight}px`;
     };
@@ -544,8 +610,10 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
       typing = 0;
       const now = { ...(s.marks.find((q) => q.id === m.id) ?? m), text: f.value.trimEnd() };
       f.remove();
-      if (!now.text.trim()) fresh ? ((s = steps[at]), (picked = 0)) : set({ marks: s.marks.filter((q) => q.id !== m.id) });
-      else if (fresh || now.text !== m.text || now.colour !== m.colour || now.width !== m.width) set({ marks: s.marks.map((q) => (q.id === m.id ? now : q)) });
+      const own = fresh && m.line !== undefined; // a line of the picture, taken out for this
+      if (own && now.text === m.text && now.colour === m.colour && now.width === m.width && now.type === m.type) (s = steps[at]), (picked = 0);
+      else if (!now.text.trim()) fresh && !own ? ((s = steps[at]), (picked = 0)) : set({ marks: s.marks.filter((q) => q.id !== m.id) });
+      else if (fresh || now.text !== m.text || now.colour !== m.colour || now.width !== m.width || now.type !== m.type) set({ marks: s.marks.map((q) => (q.id === m.id ? now : q)) });
       draw();
     };
     main.append(f);
@@ -571,15 +639,13 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
 
   /* Remove */
 
-  async function erase(pts: Pt[]) {
-    const broad = size.remove * unit;
-    const b = bounds(pts);
-    const near = { x: b.x - broad / 2 - 2, y: b.y - broad / 2 - 2, w: b.w + broad + 4, h: b.h + broad + 4 };
+  /** Fills what `ink` paints from its surroundings. */
+  async function gap(near: Rect, ink: (g: CanvasRenderingContext2D) => void, how = "photo_erase"): Promise<Patch | null> {
     // Enough around it to find matching pieces, and not more than is quick.
     const rim = clamp(Math.max(near.w, near.h) * 0.9, 90, 900);
     const [x0, y0] = [clamp(Math.floor(near.x - rim), 0, W), clamp(Math.floor(near.y - rim), 0, H)];
     const [fw, fh] = [clamp(Math.ceil(near.x + near.w + rim), 0, W) - x0, clamp(Math.ceil(near.y + near.h + rim), 0, H) - y0];
-    if (fw < 8 || fh < 8) return;
+    if (fw < 8 || fh < 8) return null;
     const k = Math.min(1, 2600 / Math.max(fw, fh));
     const t = canvas(fw * k, fh * k);
     const tc = t.getContext("2d", { willReadFrequently: true })!;
@@ -587,33 +653,38 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
     const stroke = () => {
       tc.setTransform(w / fw, 0, 0, h / fh, 0, 0);
       tc.translate(-x0, -y0);
-      inkTo(tc, { id: 0, kind: "pen", pts, colour: "#000", width: broad });
+      ink(tc);
       tc.setTransform(1, 0, 0, 1, 0, 0);
     };
-    work("Filling in");
+    stroke();
+    const mark = tc.getImageData(0, 0, w, h).data;
+    tc.clearRect(0, 0, w, h);
+    tc.drawImage(pixels(), x0, y0, fw, fh, 0, 0, w, h);
+    const data = new Uint8Array(8 + w * h * 5);
+    const head = new DataView(data.buffer);
+    head.setUint32(0, w, true);
+    head.setUint32(4, h, true);
+    data.set(tc.getImageData(0, 0, w, h).data, 8);
+    for (let n = 0, to = 8 + w * h * 4; n < w * h; n++) data[to + n] = mark[n * 4 + 3] > 8 ? 1 : 0;
+    const r = await invoke<ArrayBuffer>(how, data);
+    tc.putImageData(new ImageData(new Uint8ClampedArray(r), w, h), 0, 0);
+    // Only the painted part is new; the rest keeps its own pixels.
+    tc.globalCompositeOperation = "destination-in";
+    stroke();
+    const pic = canvas(fw, fh);
+    const fc = pic.getContext("2d")!;
+    fc.drawImage(pixels(), x0, y0, fw, fh, 0, 0, fw, fh);
+    fc.imageSmoothingQuality = "high";
+    fc.drawImage(t, 0, 0, fw, fh);
+    return { how: "patch", pic, x: x0, y: y0 };
+  }
+  async function erase(pts: Pt[], how?: string) {
+    const width = girth();
+    const b = bounds(pts);
+    work(how ? "Healing" : "Filling in");
     try {
-      stroke();
-      const mark = tc.getImageData(0, 0, w, h).data;
-      tc.clearRect(0, 0, w, h);
-      tc.drawImage(pixels(), x0, y0, fw, fh, 0, 0, w, h);
-      const data = new Uint8Array(8 + w * h * 5);
-      const head = new DataView(data.buffer);
-      head.setUint32(0, w, true);
-      head.setUint32(4, h, true);
-      data.set(tc.getImageData(0, 0, w, h).data, 8);
-      for (let n = 0, to = 8 + w * h * 4; n < w * h; n++) data[to + n] = mark[n * 4 + 3] > 8 ? 1 : 0;
-      const r = await invoke<ArrayBuffer>("photo_erase", data);
-      if (!box.isConnected) return;
-      tc.putImageData(new ImageData(new Uint8ClampedArray(r), w, h), 0, 0);
-      // Only the painted part is new; the rest keeps its own pixels.
-      tc.globalCompositeOperation = "destination-in";
-      stroke();
-      const pic = canvas(fw, fh);
-      const fc = pic.getContext("2d")!;
-      fc.drawImage(pixels(), x0, y0, fw, fh, 0, 0, fw, fh);
-      fc.imageSmoothingQuality = "high";
-      fc.drawImage(t, 0, 0, fw, fh);
-      set({ fixes: [...s.fixes, { how: "patch", pic, x: x0, y: y0 }] });
+      const f = await gap({ x: b.x - width / 2 - 2, y: b.y - width / 2 - 2, w: b.w + width + 4, h: b.h + width + 4 }, (g) => inkTo(g, { id: 0, kind: "pen", pts, colour: "#000", width }), how);
+      if (f && box.isConnected) set({ fixes: [...s.fixes, f] });
     } catch (x) {
       toast(String(x));
     } finally {
@@ -621,15 +692,107 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
     }
   }
 
+  /* Text of the picture */
+
+  let lines: Line[] | null = start?.lines.map((l) => ({ ...l, r: { x: (l.r.x * W) / 100, y: (l.r.y * H) / 100, w: (l.r.w * W) / 100, h: (l.r.h * H) / 100 } })) ?? null;
+  let searched = !!start?.whole;
+  let over = -1;
+  /** The lines still as they were. */
+  const free = () => (lines ?? []).filter((l) => !s.fixes.some((f) => f.how === "patch" && f.line === l.id));
+  const lineAt = ([x, y]: Pt) => free().find(({ r }) => x > r.x - r.h * 0.12 && y > r.y - r.h * 0.12 && x < r.x + r.w + r.h * 0.12 && y < r.y + r.h * 1.12);
+  async function look() {
+    if (lines || working) return;
+    work("Reading the text");
+    try {
+      const l = toLines(await readWords(pixels()), W, H);
+      if (!box.isConnected) return;
+      lines = l;
+    } catch (e) {
+      toast(String(e));
+    } finally {
+      work("");
+      if (box.isConnected && !field) show();
+    }
+    void more();
+  }
+  /** Urdu takes a moment longer, and comes in while the rest can be used. */
+  async function more() {
+    if (searched) return;
+    try {
+      const u = await import("./urdu");
+      const add = await u.deeper(source, W, H);
+      if (searched || !box.isConnected) return;
+      // Lines changed meanwhile stay as they are.
+      const [open, taken] = [free(), (lines ?? []).filter((x) => !free().includes(x))];
+      lines = [...taken, ...add(open, (r) => !taken.some((t) => r.y < t.r.y + t.r.h && t.r.y < r.y + r.h && r.x < t.r.x + t.r.w && t.r.x < r.x + r.w))];
+    } catch (e) {
+      console.error(e);
+    }
+    searched = true;
+    if (mode === "words" && !field && !working) show();
+  }
+  /** Takes a line out of the picture and lets it be typed anew in its place. */
+  async function change(l: Line, along = 1) {
+    if (working) return;
+    finish();
+    work("Getting the text ready");
+    let m: Mark;
+    try {
+      await new Promise((ok) => setTimeout(ok, 20)); // lets the word appear
+      const cut = (d: number): Rect => {
+        const [x, y] = [clamp(Math.floor(l.r.x - d), 0, W), clamp(Math.floor(l.r.y - d), 0, H)];
+        return { x, y, w: clamp(Math.ceil(l.r.x + l.r.w + d), 0, W) - x, h: clamp(Math.ceil(l.r.y + l.r.h + d), 0, H) - y };
+      };
+      const [far, near] = [cut(Math.max(5, l.r.h * 0.3)), cut(Math.max(1, l.r.h * 0.1))];
+      const img = pixels().getContext("2d")!.getImageData(far.x, far.y, far.w, far.h);
+      const q = study(img, { ...near, x: near.x - far.x, y: near.y - far.y });
+      if (!q) throw "This text can't be told apart from the picture";
+      const { size: width, x, base, ...type } = likeness(l.text, q, (l.sure ?? 100) < 80);
+      let fix: Patch | null = null;
+      if (!q.smooth) {
+        const mask = canvas(far.w, far.h);
+        const px = new ImageData(far.w, far.h);
+        q.mask.forEach((v, k) => v && (px.data[k * 4 + 3] = 255));
+        mask.getContext("2d")!.putImageData(px, 0, 0);
+        fix = await gap(l.r, (g) => g.drawImage(mask, far.x, far.y), "photo_heal").catch((e) => (console.error(e), null));
+      }
+      if (!fix) {
+        smoothOver(img, q.mask);
+        const pic = canvas(far.w, far.h);
+        pic.getContext("2d")!.putImageData(img, 0, 0);
+        fix = { how: "patch", pic, x: far.x, y: far.y };
+      }
+      if (!box.isConnected) return;
+      m = { id: ++ids, kind: "text", pts: [], colour: q.colour, width, text: l.text, type, line: l.id };
+      c.save();
+      m.pts = [[far.x + x, far.y + base - lettering(c, m) - width * 0.625]];
+      c.restore();
+      s = { ...s, fixes: [...s.fixes, { ...fix, line: l.id }] };
+    } catch (e) {
+      return toast(String(e));
+    } finally {
+      work("");
+    }
+    write(m, true);
+    const n = Math.round(clamp(m.type!.rtl ? 1 - along : along, 0, 1) * l.text.length);
+    field!.setSelectionRange(n, n);
+  }
+
   /* The mouse */
 
   const CURSORS: Record<string, string> = { "-1,-1": "nwse-resize", "1,1": "nwse-resize", "1,-1": "nesw-resize", "-1,1": "nesw-resize", "0,-1": "ns-resize", "0,1": "ns-resize", "-1,0": "ew-resize", "1,0": "ew-resize", "9,9": "move" };
   function hover(m: MouseEvent) {
     const p = spot(m);
-    ring.hidden = mode !== "remove" || working;
-    const d = size.remove * unit * lay().k;
+    ring.hidden = !brushing() || working;
+    const d = girth() * lay().k;
+    here = under(m);
+    if (aim) draw();
     Object.assign(ring.style, { width: `${d}px`, height: `${d}px`, left: `${p[0] - d / 2}px`, top: `${p[1] - d / 2}px` });
-    view.style.cursor = working ? "progress" : mode === "crop" ? (CURSORS[String(part(p))] ?? "default") : mode === "light" ? (zoom > 1 ? "grab" : "default") : mode === "remove" ? "none" : mode !== "draw" ? "crosshair" : pen === "text" ? "text" : pen === "move" ? (hit(m) ? "move" : "default") : "crosshair";
+    if (mode === "words") {
+      const id = working ? -1 : (lineAt(under(m))?.id ?? -1);
+      if (id !== over) (over = id), draw();
+    }
+    view.style.cursor = working ? "progress" : mode === "words" ? (over >= 0 || hit(m)?.kind === "text" ? "text" : zoom > 1 ? "grab" : "default") : mode === "crop" ? (CURSORS[String(part(p))] ?? "default") : mode === "light" ? (zoom > 1 ? "grab" : "default") : brushing() ? "none" : mode !== "draw" ? "crosshair" : pen === "text" ? "text" : pen === "move" ? (hit(m) ? "move" : "default") : "crosshair";
   }
   view.onpointerleave = () => (ring.hidden = true);
   view.onpointerdown = (d) => {
@@ -642,7 +805,19 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
     const start = toView(p0);
     let moved = (_: PointerEvent) => {};
     let up = () => {};
-    if (d.button || mode === "light") {
+    if (mode === "words" && !d.button) {
+      const at = under(d);
+      const l = lineAt(at);
+      const m = l ? undefined : hit(d);
+      if (l || m?.kind === "text") {
+        d.preventDefault();
+        over = -1;
+        return l ? void change(l, (at[0] - l.r.x) / l.r.w) : write(m!, false);
+      }
+      picked = 0;
+      options_();
+    }
+    if (d.button || mode === "light" || mode === "words") {
       const [a, b] = [panX - d.clientX, panY - d.clientY];
       if (zoom > 1) moved = (m) => ((panX = a + m.clientX), (panY = b + m.clientY));
     } else if (mode === "crop") {
@@ -668,6 +843,23 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
       moved = (m) => m.getCoalescedEvents().forEach((q) => brush.push(under(q)));
       // The paint stays visible until the gap is filled.
       up = () => void erase(brush).then(() => ((brush = []), draw()));
+    } else if (mode === "retouch" && kind_ === "heal") {
+      brush = [under(d)];
+      moved = (m) => m.getCoalescedEvents().forEach((q) => brush.push(under(q)));
+      up = () => void erase(brush, "photo_spot").then(() => ((brush = []), draw()));
+    } else if (mode === "retouch") {
+      const p = under(d);
+      if (kind_ === "clone") {
+        if (d.altKey || !aim) return (aim = p), (shift = null), options_(), draw();
+        shift ??= [p[0] - aim[0], p[1] - aim[1]];
+      }
+      const q = (stroke = { kind: kind_, pts: [p], width: girth(), strength: strength / 100, shift: shift ?? [0, 0] } as Stroke);
+      moved = (m) => m.getCoalescedEvents().forEach((n) => q.pts.push(under(n)));
+      up = () => {
+        stroke = null;
+        const f = dab(pixels(), q);
+        if (f) set({ fixes: [...s.fixes, { how: "patch", pic: f.pic, x: f.x, y: f.y }] });
+      };
     } else if (pen === "text") {
       if (typed) return;
       d.preventDefault();
@@ -794,8 +986,26 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
         ...(m && !field ? [button("Delete", "btn", drop)] : []),
         hint(pen === "move" ? "Drag a mark. Double-click text to change it" : pen === "text" ? "Click on the photo and type" : pen === "pen" || pen === "marker" ? "" : "Shift keeps it even"));
     }
+    if (mode === "words") {
+      const m = chosen();
+      const type = m?.type;
+      options.replaceChildren(
+        ...(m?.kind === "text" ? [
+          ...dots(),
+          slider("Size", 2, 200, m.width / unit, (v) => alter({ width: v * unit }, false), () => !field && keep()),
+          ...(type ? [chips("Weight", [["Normal", "400"], ["Bold", "700"]], type.weight < 600 ? "400" : "700", (v) => (alter({ type: { ...type, weight: Number(v) } }, true), options_(), field?.focus()))] : []),
+          ...(field ? [] : [button("Delete", "btn", drop)]),
+        ] : []),
+        hint(field ? "Enter keeps it, Shift+Enter starts a new line. Empty it to take the text away" : !lines?.length ? (searched ? "No text found in this picture" : "Looking for text") : "Click a line and type"));
+    }
     if (mode === "hide") options.replaceChildren(chips("How", [["Blur", "blur"], ["Pixels", "pixels"], ["Black", "solid"]], how, (v) => ((how = v as typeof how), options_())), hint(how === "solid" ? "Draw a box over it" : "Draw a box over it. For passwords and numbers, Black is the safest"));
     if (mode === "remove") options.replaceChildren(slider("Brush", 5, 200, size.remove, (v) => (size.remove = v), () => {}), hint("Paint over what should go. Paint again where something is left"));
+    if (mode === "retouch")
+      options.replaceChildren(
+        chips("Brush", BRUSHES.map(([t, v]) => [t, v]), kind_, (v) => ((kind_ = v as Brush), (aim = shift = null), show())),
+        slider("Size", 3, 200, size.retouch, (v) => (size.retouch = v), () => {}),
+        ...(/^(heal|clone|eye)$/.test(kind_) ? [] : [slider("Strength", 5, 100, strength, (v) => (strength = v), () => {})]),
+        hint(kind_ === "clone" ? (aim ? "Now paint. Alt+click takes from another place" : "Click the place to take from") : BRUSHES.find((b) => b[1] === kind_)![2]));
     if (mode === "light") {
       const fresh = (l: Light) => (set({ light: l }), options_());
       const rows = el("div", "ph-rows");
@@ -815,15 +1025,18 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
     finish();
     mode = m;
     picked = 0;
+    over = -1;
+    aim = shift = null;
     [zoom, panX, panY] = [1, 0, 0];
     show();
     main.focus();
+    if (m === "words") void look();
   }
   const left = el("div", "row");
   for (const k of Object.keys(ICON) as Tool[]) {
     const b = button("", "ph-tab", () => use(k));
     b.innerHTML = `<svg viewBox="0 0 16 16">${ICON[k][1]}</svg>`;
-    b.append(el("span", "", ICON[k][0]));
+    b.append(el("span", "", (b.title = ICON[k][0])));
     tabs.set(k, b);
     left.append(b);
   }
@@ -911,13 +1124,22 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
     else if (k.ctrlKey && l === "y") go(1);
     else if (k.ctrlKey && l === "s") dirty() && store(k.shiftKey && same);
     else if (!k.ctrlKey && l === "r" && mode === "crop") quarter(1);
+    else if (!k.ctrlKey && l === "t") use("words");
+    else if (!k.ctrlKey && l === "h") use("retouch");
     else if (l === "delete" || l === "backspace") drop();
-    else if ((l === "[" || l === "]") && mode === "remove") (size.remove = clamp(size.remove * (l === "[" ? 0.85 : 1.18), 5, 200)), options_();
+    else if ((l === "[" || l === "]") && brushing()) {
+      const n = mode === "retouch" ? "retouch" : "remove";
+      (size[n] = clamp(size[n] * (l === "[" ? 0.85 : 1.18), n === "retouch" ? 3 : 5, 200)), options_();
+    }
     return true;
   };
   const seen = new ResizeObserver(() => (box.isConnected ? (draw(), field && replace()) : seen.disconnect()));
   seen.observe(main);
+  if (start) mode = "words";
   tell();
   show();
   main.focus();
+  const first = lines?.find((l) => l.id === start?.pick);
+  if (first) void change(first);
+  if (start) void more();
 }

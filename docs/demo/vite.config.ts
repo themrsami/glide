@@ -2,6 +2,7 @@
 //   pnpm exec vite --config docs/demo/vite.config.ts   then open /files.html?scene=photos
 import { readFileSync } from "node:fs";
 import { defineConfig, type Plugin } from "vite";
+import { ocr } from "../../vite.config";
 
 const tag = (n: string, a: string, inner = "") => `\x3c${n} ${a}>${inner}\x3c/${n}>`;
 /** A landscape drawn from the file's name, in place of a photo. */
@@ -36,4 +37,4 @@ const demo: Plugin = {
     });
   },
 };
-export default defineConfig({ plugins: [demo], server: { port: 1460, strictPort: true, watch: { ignored: ["**/target/**"] } } });
+export default defineConfig({ plugins: [demo, ocr], server: { port: 1460, strictPort: true, watch: { ignored: ["**/target/**"] } } });

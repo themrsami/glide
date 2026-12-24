@@ -6,6 +6,7 @@ import { button, el, num, size, toast } from "./jobs";
 import { player, release as stop } from "./player";
 import { trimmer } from "./trim";
 import { lockedFile, lockedStage } from "./lock";
+import { toLines, type Line, type Read } from "./words";
 
 /** Takes a viewer away: stops what plays and lets go of what is open. */
 export function release(host: ParentNode) {
@@ -158,11 +159,14 @@ function picture(box: HTMLElement, i: Seen, full: boolean): Extra {
     const [a, b] = turn % 180 ? [h, w] : [w, h];
     return { w, h, fit: Math.min(1, box.clientWidth / a, box.clientHeight / b) };
   };
+  /** The lines of text, lying on the picture. */
+  let layer: HTMLElement | null = null;
   const label = el("span", "dim zoom");
   function fit() {
     const b = base();
     const k = zoom || b.fit;
-    Object.assign(img.style, { width: `${b.w}px`, height: `${b.h}px`, transform: `translate(-50%, -50%) translate(${x}px, ${y}px) rotate(${turn}deg) scale(${k})` });
+    for (const e of [img, layer]) e && Object.assign(e.style, { width: `${b.w}px`, height: `${b.h}px`, transform: `translate(-50%, -50%) translate(${x}px, ${y}px) rotate(${turn}deg) scale(${k})` });
+    layer?.style.setProperty("--k", String(k));
     img.classList.toggle("crisp", k > 2);
     box.classList.toggle("grab", !!zoom);
     label.textContent = `${Math.round(k * 100 * devicePixelRatio)}%`;
@@ -197,22 +201,50 @@ function picture(box: HTMLElement, i: Seen, full: boolean): Extra {
     box.onpointermove = (m) => ((x = x0 + m.clientX), (y = y0 + m.clientY), fit());
     box.onpointerup = () => (box.onpointermove = null);
   };
-  // Words in the picture, beside it so they can be read and picked out.
+  // Words in the picture: marked on it to be changed there, and beside it to be read and picked out.
   let words: HTMLElement | null = null;
-  const shut = () => (words ? (words.remove(), (words = null), true) : false);
+  const shut = () => (words ? (words.remove(), layer?.remove(), (words = layer = null), true) : false);
   const read = async () => {
     if (shut()) return;
     const w = (words = el("aside", "words-pane"));
     w.append(el("p", "dim", "Reading the picture"));
     box.after(w);
-    const t = await invoke<string>("read_text", { path: i.path }).catch((e) => (toast(String(e)), ""));
+    const found = await invoke<Read[][]>("picture_words", { path: i.path }).catch((e) => (toast(String(e)), null));
     if (w !== words) return;
-    if (!t.trim()) return shut(), toast("No text found in this picture");
-    w.replaceChildren(el("pre", "", t.replace(/\r/g, "")), button("Copy all", "btn", () => navigator.clipboard.writeText(t).then(() => toast("Text copied"))));
+    let lines = toLines(found ?? [], 100, 100);
+    let whole = false;
+    const show = () => {
+      layer?.remove();
+      layer = el("div", "lines");
+      layer.append(...lines.map(({ id, text, r }) => {
+        const b = button("", "", () => edit({ lines, whole, pick: id }));
+        b.title = `Change "${text}"`;
+        b.setAttribute("aria-label", b.title);
+        Object.assign(b.style, { left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%` });
+        b.onpointerdown = (d) => d.stopPropagation(); // a zoomed picture would take the click
+        return b;
+      }));
+      box.append(layer);
+      fit();
+      const t = lines.map((l) => l.text).join("\r\n");
+      const pre = el("pre", "", t.replace(/\r/g, ""));
+      pre.dir = "auto";
+      w.replaceChildren(el("p", "dim", "Click a line on the picture to change it"), pre, button("Copy all", "btn", () => navigator.clipboard.writeText(t).then(() => toast("Text copied"))));
+    };
+    if (lines.length) show();
+    // Urdu takes a moment longer.
+    const all = await Promise.all([import("./urdu"), import("./photo").then((p) => p.open(i))])
+      .then(async ([u, { pic }]) => (await u.deeper(pic, 100, 100))(lines))
+      .catch((e) => (console.error(e), lines));
+    if (w !== words) return;
+    whole = true;
+    if (all === lines) return lines.length ? undefined : (shut(), toast("No text found in this picture"));
+    lines = all;
+    show();
   };
   extra.back = shut;
   let editing = false;
-  const edit = async () => {
+  const edit = async (start?: { lines: Line[]; whole: boolean; pick?: number }) => {
     if (editing) return;
     editing = true;
     shut();
@@ -223,15 +255,15 @@ function picture(box: HTMLElement, i: Seen, full: boolean): Extra {
     img.className = "ph-wait";
     extra.tools!.forEach((t) => (t.hidden = true));
     const again = () => host.dispatchEvent(new CustomEvent("again", { bubbles: true }));
-    await editPhoto(host, i, extra, again).catch((e) => (toast(typeof e === "string" ? e : "This picture can't be edited"), again()));
+    await editPhoto(host, i, extra, again, start).catch((e) => (toast(typeof e === "string" ? e : "This picture can't be edited"), again()));
   };
   const spin = () => ((turn += 90), (zoom = x = y = 0), fit());
   extra.tools = [
     label,
     tool("Zoom out (-)", '<path d="M3.500 8h9"/>', () => to((zoom || base().fit) / 1.4)),
     tool("Zoom in (+)", '<path d="M8 3.500v9M3.500 8h9"/>', () => to((zoom || base().fit) * 1.4)),
-    ...(PHOTO.has(e) ? [tool("Text in this picture (T)", '<path d="M2.500 5.500v-3h3M10.500 2.500h3v3M13.500 10.500v3h-3M5.500 13.500h-3v-3M5.500 5.500h5M8 5.500v5.500"/>', read)] : []),
-    ...(PHOTO.has(e) ? [button("Edit", "btn", edit)] : []),
+    ...(PHOTO.has(e) ? [tool("Read or change the text in this picture (T)", '<path d="M2.500 5.500v-3h3M10.500 2.500h3v3M13.500 10.500v3h-3M5.500 13.500h-3v-3M5.500 5.500h5M8 5.500v5.500"/>', read)] : []),
+    ...(PHOTO.has(e) ? [button("Edit", "btn", () => edit())] : []),
     tool("Rotate the view (R)", '<path d="M12.500 8.500A4.700 4.700 0 1 1 11 4.800M11.300 2.300v2.800H8.500"/>', spin),
   ];
   extra.key = (e) => {

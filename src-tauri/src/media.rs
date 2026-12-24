@@ -359,6 +359,12 @@ pub fn keep(app: &AppHandle, path: &Path, mut d: Document, copy: bool, tag: &str
     Ok(path.file_name().unwrap_or_default().to_string_lossy().into_owned())
 }
 
+/// The lines of words in a picture, with where each word is.
+#[tauri::command(async)]
+pub fn picture_words(path: PathBuf) -> Res<Vec<Vec<Word>>> {
+    read_lines(path)
+}
+
 /// The lines of words in a picture the page drew, such as a scanned page.
 #[tauri::command(async)]
 pub fn read_picture(request: tauri::ipc::Request<'_>) -> Res<Vec<Vec<Word>>> {

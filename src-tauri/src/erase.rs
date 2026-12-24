@@ -349,6 +349,33 @@ fn remeasure(v: &Look, found: &mut [(At, f32)]) {
 /// The page sends width, height, the pixels and then the marks; it gets the pixels back.
 #[tauri::command(async)]
 pub fn photo_erase(request: tauri::ipc::Request<'_>) -> Res<tauri::ipc::Response> {
+    filled(&request, |w, h, px, mark| fill(w, h, px, mark))
+}
+/// The same for the strokes of letters. In a soft photo what is behind them goes on; a pattern is made up of its own pieces.
+#[tauri::command(async)]
+pub fn photo_heal(request: tauri::ipc::Request<'_>) -> Res<tauri::ipc::Response> {
+    filled(&request, |w, h, px, mark| {
+        let gap: Vec<bool> = mark.iter().map(|m| *m > 0).collect();
+        if crate::heal::grain(w, h, px, &gap, 0.75) > 7.0 {
+            return fill(w, h, px, mark);
+        }
+        crate::heal::mend(w, h, px, &gap);
+        Ok(())
+    })
+}
+/// The healing brush. A flat place is evened out; where there are edges or a pattern, pieces from beside it keep them sharp.
+#[tauri::command(async)]
+pub fn photo_spot(request: tauri::ipc::Request<'_>) -> Res<tauri::ipc::Response> {
+    filled(&request, |w, h, px, mark| {
+        let gap: Vec<bool> = mark.iter().map(|m| *m > 0).collect();
+        if crate::heal::grain(w, h, px, &gap, 0.97) > 0.7 {
+            return fill(w, h, px, mark);
+        }
+        crate::heal::mend(w, h, px, &gap);
+        Ok(())
+    })
+}
+fn filled(request: &tauri::ipc::Request<'_>, how: impl FnOnce(usize, usize, &mut Vec<u8>, &[u8]) -> Res<()>) -> Res<tauri::ipc::Response> {
     let tauri::ipc::InvokeBody::Raw(b) = request.body() else { return Err("No picture".into()) };
     let side = |k: usize| b.get(k..k + 4).map_or(0, |v| u32::from_le_bytes(v.try_into().unwrap()) as usize);
     let (w, h) = (side(0), side(4));
@@ -356,7 +383,7 @@ pub fn photo_erase(request: tauri::ipc::Request<'_>) -> Res<tauri::ipc::Response
         return Err("This part of the picture can't be used".into());
     }
     let mut px = b[8..8 + w * h * 4].to_vec();
-    fill(w, h, &mut px, &b[8 + w * h * 4..])?;
+    how(w, h, &mut px, &b[8 + w * h * 4..])?;
     Ok(tauri::ipc::Response::new(px))
 }
 /// The pixels of a picture the page can't decode itself, upright and at full size.

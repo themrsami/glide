@@ -29,6 +29,11 @@ pub struct Saved {
     time: f64,
 }
 
+/// A name beside the file that nothing takes for a picture or a document to look into.
+fn beside(to: &Path) -> PathBuf {
+    to.with_file_name(format!(".glide-save-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())))
+}
+
 /// Writes beside the file first and swaps at the end, so a full drive or a
 /// crash never leaves half a file. Rights and other details stay.
 pub fn replace(to: &Path, data: &[u8]) -> Res<()> {
@@ -39,7 +44,7 @@ pub fn replace(to: &Path, data: &[u8]) -> Res<()> {
     if to.metadata().is_ok_and(|m| m.permissions().readonly()) {
         return Err("This file is read-only".into());
     }
-    let tmp = to.with_file_name(format!(".glide-save-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
+    let tmp = beside(to);
     let write = || -> std::io::Result<()> {
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         f.write_all(data)?;
@@ -59,19 +64,45 @@ pub fn replace(to: &Path, data: &[u8]) -> Res<()> {
     r
 }
 
+/// Gives the new file its name. A virus scanner or a preview may have it open for a
+/// moment, and by now the old one is gone, so this must not give up.
+fn settle(tmp: &Path, path: &Path, data: &[u8]) -> Res<()> {
+    for n in 0..20 {
+        if std::fs::rename(tmp, path).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20 + n * 10));
+    }
+    if let Err(e) = std::fs::write(path, data) {
+        return Err(format!("{}. The new version is in this folder as {}, the old one is in the Recycle Bin", err(e), tmp.file_name().unwrap_or_default().to_string_lossy()));
+    }
+    let tmp = tmp.to_path_buf();
+    std::thread::spawn(move || {
+        for _ in 0..60 {
+            if std::fs::remove_file(&tmp).is_ok() || !tmp.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
+    Ok(())
+}
+
 /// Like `replace`, but the old version can be brought back from the Recycle Bin.
 pub fn swap(app: &AppHandle, path: &Path, data: &[u8]) -> Res<()> {
-    let (dir, stem) = (path.parent().unwrap_or(Path::new("")), path.file_stem().unwrap_or_default().to_string_lossy());
     // The new one is written first, so a failure leaves the old one alone.
-    let tmp = crate::tools::free(dir, &format!("{stem} new"), &path.extension().map_or(String::new(), |e| format!(".{}", e.to_string_lossy())));
-    std::fs::write(&tmp, data).map_err(err)?;
+    let tmp = beside(path);
+    if let Err(e) = std::fs::write(&tmp, data) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err(e));
+    }
     let out = ops::Binned::default();
     ops::recycle(vec![path.to_path_buf()], out.clone()).wait();
     if path.exists() {
         let _ = std::fs::remove_file(&tmp);
         return Err("The old version couldn't be moved to the Recycle Bin, so nothing was changed".into());
     }
-    std::fs::rename(&tmp, path).map_err(err)?;
+    settle(&tmp, path, data)?;
     remember(app, Undo::Many(vec![Undo::Recycle(out), Undo::Create(vec![path.to_path_buf()])]));
     Ok(())
 }
@@ -130,6 +161,22 @@ pub fn percent(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Another program has the new file open and doesn't let go.
+    #[test]
+    fn gets_its_name_anyway() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = std::env::temp_dir().join(format!("glide-settle-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (to, tmp) = (d.join("a.png"), d.join(".glide-save-1"));
+        std::fs::write(&tmp, b"new").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&tmp).unwrap();
+        settle(&tmp, &to, b"new").unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        drop(held);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(!tmp.exists(), "nothing left over");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
     #[test]
     fn names_and_swapping() {
         assert_eq!(percent("C%3A%5C%D8%A7%20a%25.txt"), "C:\\ا a%.txt");

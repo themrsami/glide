@@ -72,8 +72,10 @@ Searching 2.5 million names takes 3 to 20 ms, and deleting 10,000 files for good
 
 - **Edit photos:** crop, straighten, light and colour, drawing and text.
 - **Remove:** takes something out of a photo and fills the gap from its surroundings.
+- **Retouch:** brushes that heal spots and scratches, clone, lighten, darken, blur, bring out or take away colour, and fix red eyes.
 - **Hide details:** blur, pixels or black, before you share a picture.
-- **Text from pictures:** copy the words out of a photo or screenshot.
+- **Change the text in a picture:** press T, click a line and type. It keeps its place, size, colour and a font like its own, and what was behind the old letters is healed.
+- **Text from pictures:** copy the words out of a photo or screenshot, in Urdu too.
 - **Resize and convert:** many pictures at once.
 - **Video:** trim or compress, always into a new file.
 
@@ -137,7 +139,7 @@ Glide needs Windows 10 or 11 with WebView2, which Windows 11 has built in. The u
 
 **Windows shows a warning?** Glide is new and not signed yet, so SmartScreen may say "Unknown publisher". You don't have to take our word for it: every release is built by GitHub from this code, comes with its SHA-256, and can be checked:
 
-    gh attestation verify Glide-Setup-0.14.0.exe --repo themrsami/glide
+    gh attestation verify Glide-Setup-0.15.0.exe --repo themrsami/glide
 
 ## Shortcuts
 

@@ -30,7 +30,7 @@ large files the drive itself is the limit, so the gain there is small.
 - `src-tauri/src/ops.rs`: Recycle Bin, thumbnails, Windows context menu, dragging, administrator prompts.
 - `src-tauri/src/thumbs.rs`: thumbnails. Photos are decoded at reduced size on many cores, kept on disk (600 MB at most), and prepared ahead for the open folder.
 - `src-tauri/src/menu.rs`: reads the Windows context menu, so other programs' entries appear in Glide's own.
-- `src-tauri/src/find.rs`: text inside files. `pack.rs`: looking into archives. `sync.rs`: comparing folders. `media.rs`: text in pictures, video copies, PDF pages. `lock.rs`: passwords, RAR and protected 7z. `tidy.rs`: cleaning up, disk map, tags, sorting rules.
+- `src-tauri/src/find.rs`: text inside files. `pack.rs`: looking into archives. `sync.rs`: comparing folders. `media.rs`: text in pictures, video copies, PDF pages. `erase.rs` and `heal.rs`: filling in what was removed from a photo. `lock.rs`: passwords, RAR and protected 7z. `tidy.rs`: cleaning up, disk map, tags, sorting rules.
 - `src/more.ts`: the pages and dialogs for those tools. `src/trim.ts`: the trim panel in the player.
 - `src/view.ts`, `src/slides.ts`: built-in viewers.
 - `src/files.ts`: the file manager. `src/main.ts`: the small copier window and settings.
@@ -60,7 +60,7 @@ see which program is using a file, copy names, largest files, find duplicates (c
 | --- | --- | --- |
 | Compare and sync folders | Home, or Quick tools with two folders selected | Shows the differences first. Update, make the same, or both ways. Replaced and removed files go to the Recycle Bin where the drive has one. Files changed since the comparison are left alone |
 | Shelf | Ctrl+B, or drag files to the bottom edge | Collects files from several folders |
-| Edit a photo | E in the viewer | Crop, straighten, light and colour, drawing and text, hiding, and Remove, which fills the gap from its surroundings. Saving keeps the camera data and puts the old file in the Recycle Bin |
+| Edit a photo | E in the viewer | Crop, straighten, light and colour, drawing and text, changing the text that is in the picture, hiding, Retouch (H: brushes for healing, cloning, lightening, darkening, blur, colour and red eyes; `[` and `]` change the size), and Remove, which fills the gap from its surroundings. Saving keeps the camera data and puts the old file in the Recycle Bin |
 | Earlier versions | Right-click a file, Quick tools | Every change to files in Documents and Desktop is kept, whichever program made it: 25 MB a file at most, 2 GB in all. Folders are chosen in the settings. "Files gone from here" brings back deleted ones |
 | Similar photos | Right-click a folder, Quick tools | Finds the same photo in other sizes or sent by a messenger, and photos taken in a row. The best of each comes first |
 | Words in photos | Just search | Photos are read in the background while the PC is plugged in. What was read stays on this PC |
@@ -76,7 +76,8 @@ see which program is using a file, copy names, largest files, find duplicates (c
 | Workspaces | Right-click a tab, or Ctrl+K | Keeps a set of tabs and split views under a name in the sidebar |
 | Saved searches | The bookmark in the search field | A search that stays in the sidebar |
 | What grew | Right-click a drive, or the start page | Folders that got larger since last week. Sizes are noted once a day, on this PC |
-| Text from pictures | T in the viewer, or Quick tools | Uses Windows' text recognition for your language |
+| Text from pictures | T in the viewer, or Quick tools | Uses Windows' text recognition for your language. In the viewer Urdu is read too, by Tesseract on this PC: printed Naskh well, Nastaliq with mistakes |
+| Change the text in a picture | T in the viewer, then click a line | The line is typed anew in its place, in the size, colour and font most like its own. Only its letters are taken out, and what was behind them is filled in. Enter keeps it, an empty line takes the text away, Ctrl+Z brings it back. The file changes when you save |
 | Trim or compress video | X in the viewer, or Quick tools | Always makes a new file |
 | Merge or split PDF | Quick tools | Bookmarks and form fields are not carried over |
 | Look inside archives | Double-click a ZIP, 7z, RAR or TAR | Read only |
@@ -114,7 +115,7 @@ Explorer's own shortcuts work. Extra ones:
 | In a video: Space, [ ], comma and period, M, C, L | Play, speed, single frames, mute, subtitles, repeat |
 | Ctrl+Shift+F | Search text inside files |
 | Ctrl+B | Put the selection on the shelf |
-| T, X in the viewer | Text in this picture, trim or compress this video (I and O set start and end) |
+| T, X in the viewer | Read or change the text in this picture, trim or compress this video (I and O set start and end) |
 | Left and Right in the viewer | Next or previous file. While a video plays they skip 5 seconds; Page Up and Page Down always change the file |
 | Ctrl+\\ | Split view. F6 or Tab switches sides |
 | Ctrl+Shift+T | Reopen a closed tab |

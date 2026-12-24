@@ -6,6 +6,7 @@ mod clip;
 mod code;
 mod edit;
 mod erase;
+mod heal;
 mod files;
 mod git;
 mod grow;
@@ -610,7 +611,7 @@ fn main() {
             tools::sheet, tools::archive_list, tools::warm, tools::largest, tools::recent, tools::duplicates, tools::checksums, tools::lockers,
             tools::convert, tools::into_folder, tools::network, tools::map_drive,
             find::grep, code::text_open, code::text_save, code::live_put, code::live_drop, edit::hold, edit::file_time, edit::save_file, lock::key_of, lock::key_keep, pack::pack_unlocked, pack::pack_locked, lock::unlock, lock::readable, lock::without_password, lock::is_locked, lock::pdf_protect, lock::zip_locked, pack::pack_list, pack::pack_take, pack::pack_extract, sync::compare, sync::sync_run,
-            media::read_text, media::video_make, media::pdf_pages, media::pdf_merge, media::pdf_split, media::pdf_arrange, media::read_picture, erase::photo_erase, erase::photo_open, page::page_done, page::page_parts, page::page_show, page::page_same, page::page_marks, page::page_cut, page::page_words, page::page_stamp, page::page_pictures,
+            media::read_text, media::video_make, media::pdf_pages, media::pdf_merge, media::pdf_split, media::pdf_arrange, media::read_picture, media::picture_words, erase::photo_erase, erase::photo_heal, erase::photo_spot, erase::photo_open, page::page_done, page::page_parts, page::page_show, page::page_same, page::page_marks, page::page_cut, page::page_words, page::page_stamp, page::page_pictures,
             tidy::empty_folders, tidy::temp_files, tidy::disk_map, tidy::tags, tidy::tag, tidy::tagged, tidy::present,
             tidy::rules_get, tidy::rules_try, tidy::rules_set, tidy::rules_run])
         .on_window_event(|w, e| {
