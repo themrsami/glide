@@ -559,7 +559,7 @@ export class Pane {
     }
     this.label.textContent = title(this.path);
   }
-  private get tileH() { return this.v.tile + (this.path.startsWith(SIM) ? 40 : 22); }
+  private get tileH() { return Math.round(this.v.tile * (this.v.tile > 150 ? 0.88 : 1)) + (this.path.startsWith(SIM) ? 40 : 22); }
   private groupAt(i: number) { return this.groups.findLastIndex((g) => g.from <= i); }
   private place(i: number) {
     const g = this.groups[this.groupAt(i)];
@@ -1161,7 +1161,7 @@ function chrome() {
       x.innerHTML = '<svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg>';
       x.setAttribute("aria-label", "Close tab");
       if (!t.pinned) e.append(x);
-      else e.title = `${t.panes.map((x) => title(x.path)).join(" | ")} (pinned)`;
+      e.title = `${t.panes.map((x) => (real(x.path) ? x.path : title(x.path))).join(" | ")}${t.pinned ? " (pinned)" : ""}`;
       e.onpointerdown = (ev) => {
         if (ev.button !== 0 || (ev.target as HTMLElement).closest("button")) return;
         if (t !== tab) showTab(t);
@@ -1625,7 +1625,6 @@ function quickTools(p: Pane): Entry[] {
     ...(s.length === 2 && s.every((i) => i.dir) ? ([["Compare these folders", "", () => compareWith(paths[0], paths[1])]] as Entry[]) : []),
     ...(!s.length && tab.panes.length > 1 && tab.panes.every((x) => real(x.path)) ? ([["Compare both sides", "", () => newTab(`${CMP}${tab.panes[0].path}|${tab.panes[1].path}`)]] as Entry[]) : []),
     ...(photos.length ? ([["Resize or convert pictures", "", () => convert(photos)]] as Entry[]) : []),
-    ...(one && !one.dir ? ([["Earlier versions", "", () => versions(one)]] as Entry[]) : []),
     ...(one && !one.dir ? ([["Checksums", "", () => checksums(one)]] as Entry[]) : []),
     ...(s.length && s.every((i) => !i.dir) ? ([["See what's using this", "", () => lockers(s)]] as Entry[]) : []),
     ["Copy names", "", () => navigator.clipboard.writeText((s.length ? s : p.view).map((i) => i.name).join("\r\n")).then(() => toast("Names copied"))],
@@ -1697,7 +1696,7 @@ async function itemMenu(p: Pane, x: number, y: number) {
   menu(x, y, [
     ["Open", "Enter", () => s.forEach((i) => open(i))],
     ...(one?.dir ? ([["Open in new tab", "Ctrl+Enter", () => newTab(one.path)], ["Open in new window", "", () => call("window_new", { path: one.path })], ["Open in Terminal", "", () => termIn(one.path)], [prefs.pins.includes(one.path) ? "Unpin from sidebar" : "Pin to sidebar", "", () => pin(one.path)]] as Entry[]) : []),
-    ...(one && !one.dir ? ([["Quick look", "Space", () => view(one, true)]] as Entry[]) : []),
+    ...(one && !one.dir ? ([["Quick look", "Space", () => view(one, true)], ...(isZip(one.path) || isSsh(one.path) ? [] : [["Earlier versions", "", () => versions(one)]])] as Entry[]) : []),
     ...(one && !one.dir && !native?.some((n) => /^open with/i.test(n.label)) ? ([["Open with", "", () => call("open_path", { path: one.path, verb: "openas" })]] as Entry[]) : []),
     ...(p.loose && one ? ([["Show in folder", "", () => p.go(parent(one.path), "new", one.name)]] as Entry[]) : []),
     ...gitEntries(p, one),

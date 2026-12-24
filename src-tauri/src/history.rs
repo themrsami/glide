@@ -42,6 +42,8 @@ type Book = HashMap<String, Past>;
 static BOOK: OnceLock<Mutex<Book>> = OnceLock::new();
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 static WATCH: Mutex<Option<notify::RecommendedWatcher>> = Mutex::new(None);
+/// Held while contents are written or cleared away, so nothing new is taken for a leftover.
+static STORE: Mutex<()> = Mutex::new(());
 /// Raised when the watched folders change, which ends older threads.
 static ROUND: AtomicU64 = AtomicU64::new(0);
 
@@ -79,6 +81,7 @@ fn take(root: &Path, p: &Path) -> bool {
         return false;
     }
     let Ok(data) = std::fs::read(p) else { return false };
+    let _one = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let sum = blake3::hash(&data).to_hex()[..40].to_string();
     let to = blob(root, &sum);
     if !to.exists() {
@@ -121,6 +124,7 @@ fn thin(list: &mut Vec<Version>, now: i64) {
 
 /// Thins out, makes room, and removes contents nothing refers to.
 fn tidy(root: &Path, room: u64) {
+    let _one = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let now = now();
     let mut b = book();
     b.values_mut().for_each(|p| thin(&mut p.list, now));
@@ -226,7 +230,7 @@ pub fn watch(folders: Vec<PathBuf>) {
         // What the files hold now, so even the first change can be taken back.
         slow_down();
         if first(&r, &f, || ROUND.load(SeqCst) != me) {
-            tidy(&r, ROOM);
+            tidy(&r, room());
             keep(&r);
         }
     });
@@ -251,7 +255,7 @@ fn first(root: &Path, folders: &[PathBuf], stop: impl Fn() -> bool) -> bool {
                 // "x" stands in for a file, so folders are judged by their own name.
                 if m.is_dir() && !m.file_type().is_symlink() && wanted(&e.path().join("x"), f) {
                     dirs.push(e.path());
-                } else if m.is_file() && wanted(&e.path(), f) && total < ROOM / 2 && take(root, &e.path()) {
+                } else if m.is_file() && wanted(&e.path(), f) && total < room() / 2 && take(root, &e.path()) {
                     total += m.len();
                 }
             }
@@ -339,7 +343,7 @@ fn follow(root: &Path, folders: &[PathBuf], rx: mpsc::Receiver<notify::Event>) {
             (new, kept) = (0, Instant::now());
         }
         if tidied.elapsed() > Duration::from_secs(3 * 3600) {
-            tidy(root, ROOM);
+            tidy(root, room());
             keep(root);
             tidied = Instant::now();
         }
@@ -435,6 +439,95 @@ pub fn lost(scope: PathBuf) -> Vec<(PathBuf, String, i64, u64)> {
     v
 }
 
+/// Forgets versions of one file: these, or all but what it holds now. A file that is gone loses all of them.
+fn forget(b: &mut Book, path: &Path, ids: Option<&[String]>) {
+    let k = key(path);
+    let Some(p) = b.get_mut(&k) else { return };
+    let last = p.list.len().saturating_sub(1);
+    let here = p.path.exists();
+    let mut n = 0;
+    p.list.retain(|v| {
+        let current = here && n == last;
+        n += 1;
+        current || ids.is_some_and(|l| !l.contains(&v.sum))
+    });
+    if p.list.is_empty() {
+        b.remove(&k);
+    }
+}
+#[tauri::command(async)]
+pub fn version_drop(path: PathBuf, ids: Option<Vec<String>>) {
+    let Some(root) = ROOT.get() else { return };
+    forget(&mut book(), &path, ids.as_deref());
+    tidy(root, room());
+    keep(root);
+}
+/// Cleans everything old away. When nothing is watched any more, everything goes.
+#[tauri::command(async)]
+pub fn history_clear(app: AppHandle) {
+    let Some(root) = ROOT.get() else { return };
+    if folders(&app).is_empty() {
+        book().clear();
+    } else {
+        let mut b = book();
+        for p in b.values().map(|p| p.path.clone()).collect::<Vec<_>>() {
+            forget(&mut b, &p, None);
+        }
+    }
+    tidy(root, room());
+    keep(root);
+}
+#[derive(Serialize)]
+pub struct Held {
+    path: PathBuf,
+    /// Older versions, without what the file holds now.
+    count: usize,
+    size: u64,
+    time: i64,
+    gone: bool,
+}
+/// Files with older versions, those that take the most room first.
+#[tauri::command(async)]
+pub fn history_files() -> Vec<Held> {
+    let b: Vec<Past> = book().values().cloned().collect();
+    let mut l: Vec<Held> = b.into_iter().filter_map(|p| {
+        let gone = !p.path.exists();
+        let old = &p.list[..p.list.len().saturating_sub(!gone as usize)];
+        let mut seen: HashSet<&str> = if gone { HashSet::new() } else { p.list.last().map(|v| v.sum.as_str()).into_iter().collect() };
+        let size = old.iter().filter(|v| seen.insert(&v.sum)).map(|v| v.size).sum();
+        old.last().map(|v| Held { path: p.path.clone(), count: old.len(), size, time: v.time, gone })
+    }).collect();
+    l.sort_by_key(|h| std::cmp::Reverse(h.size));
+    l.truncate(1000);
+    l
+}
+/// The words of a version, to compare it with the file. None when it is not text.
+#[tauri::command(async)]
+pub fn version_text(path: PathBuf, id: String) -> Res<Option<String>> {
+    let data = if id.is_empty() { std::fs::read(&path).map_err(err)? } else { contents(&path, &id)? };
+    if data.len() > 1 << 20 || data.contains(&0) {
+        return Ok(None);
+    }
+    Ok(String::from_utf8(data).ok().map(|t| t.trim_start_matches('\u{feff}').replace("\r\n", "\n")))
+}
+
+/// The room versions may take, as chosen in the settings.
+static SPACE: AtomicU64 = AtomicU64::new(ROOM);
+fn room() -> u64 {
+    SPACE.load(SeqCst)
+}
+pub fn set_room(mb: u64) {
+    let new = mb.clamp(100, 100_000) << 20;
+    let was = SPACE.swap(new, SeqCst);
+    // Less room counts at once, not in three hours.
+    if let Some(root) = ROOT.get().filter(|_| new < was) {
+        std::thread::spawn(move || {
+            tidy(root, new);
+            keep(root);
+        });
+    }
+}
+
 /// Watched folders, files known, and room taken.
 #[tauri::command(async)]
 pub fn history_state(app: AppHandle) -> (Vec<PathBuf>, usize, u64) {
@@ -478,6 +571,18 @@ mod tests {
         // Saving by swapping: the old name is back, so nothing moves.
         renamed(&q, &docs.join("c.tmp"));
         assert!(book().contains_key(&key(&q)));
+
+        // Cleaning up keeps what the file holds now, and forgets a file that is gone.
+        let mut copy = book().clone();
+        forget(&mut copy, &q, None);
+        assert_eq!(copy[&key(&q)].list.len(), 1);
+        let mut copy = book().clone();
+        forget(&mut copy, &q, Some(&[l[1].sum.clone()]));
+        assert_eq!(copy[&key(&q)].list.iter().map(|v| v.sum.as_str()).collect::<Vec<_>>(), [&l[0].sum, &l[2].sum]);
+        let mut copy = book().clone();
+        copy.get_mut(&key(&q)).unwrap().path = docs.join("gone.txt");
+        forget(&mut copy, &q, None);
+        assert!(copy.is_empty());
 
         // No room at all: only what is left counts, and no contents stay behind.
         tidy(&root, 4);

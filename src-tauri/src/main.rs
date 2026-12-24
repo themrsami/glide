@@ -66,12 +66,14 @@ struct Settings {
     /// Keep earlier versions of files, in these folders or else in Documents and Desktop.
     history: bool,
     history_in: Option<Vec<PathBuf>>,
+    /// The most room they may take, in MB.
+    history_room: u64,
     /// A bar of Glide's folders beside the Open and Save windows of other programs.
     dock: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { is_default: false, open_folders: false, taskbar: None, theme: "system".into(), accent: "petrol".into(), viewer: true, policy: "ask".into(), verify: false, auto_close: true, clipboard: true, win_v: false, photo_words: true, history: true, history_in: None, dock: true }
+        Settings { is_default: false, open_folders: false, taskbar: None, theme: "system".into(), accent: "petrol".into(), viewer: true, policy: "ask".into(), verify: false, auto_close: true, clipboard: true, win_v: false, photo_words: true, history: true, history_in: None, history_room: 2048, dock: true }
     }
 }
 
@@ -554,6 +556,9 @@ fn save_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
     if was.photo_words != settings.photo_words {
         photos::set_on(settings.photo_words);
     }
+    if was.history_room != settings.history_room {
+        history::set_room(settings.history_room);
+    }
     if was.history != settings.history || was.history_in != settings.history_in {
         history::watch(history::folders(&app));
     }
@@ -603,7 +608,7 @@ fn main() {
         })
         .plugin(tauri_plugin_dialog::init())
         .manage(App::default())
-        .invoke_handler(tauri::generate_handler![grow::growth, clip_seq, clip_plain, ssh::ssh_answer, ssh::ssh_hosts, ssh::ssh_list, ssh::ssh_make, ssh::ssh_rename, ssh::ssh_clash, ssh::ssh_get, ssh::ssh_take, ssh::ssh_edited, ssh::ssh_save, ssh::ssh_put, ssh::ssh_delete, git::git_state, git::stat, git::git_diff, git::build_folders, term::term_shells, term::term_open, term::term_write, term::term_size, term::term_close, photos::similar, photos::photo_words, photos::photo_state, history::versions, history::version_look, history::version_back, history::lost, history::history_state, unfinished::unfinished, unfinished::unfinished_end, load, start, act, failures, clear, reveal, save_settings, hide, take_sent, clip::clips, clip::clip_text, clip::clip_picture, clip::clip_pin, clip::clip_edit, clip::clip_forget, clip::clip_pause, clip::clip_show, catch::bar_go, ai::ai_state, ai::ai_refresh, ai::ai_connect, ai::ai_forget, ai::ai_choose, ai::ai_send, ai::ai_answer, ai::ai_stop, ai::ai_end, ai::ai_undo, clip::clip_use, clip::clip_target, clip_read, clip_write,
+        .invoke_handler(tauri::generate_handler![grow::growth, clip_seq, clip_plain, ssh::ssh_answer, ssh::ssh_hosts, ssh::ssh_list, ssh::ssh_make, ssh::ssh_rename, ssh::ssh_clash, ssh::ssh_get, ssh::ssh_take, ssh::ssh_edited, ssh::ssh_save, ssh::ssh_put, ssh::ssh_delete, git::git_state, git::stat, git::git_diff, git::build_folders, term::term_shells, term::term_open, term::term_write, term::term_size, term::term_close, photos::similar, photos::photo_words, photos::photo_state, history::versions, history::version_look, history::version_back, history::lost, history::history_state, unfinished::unfinished, unfinished::unfinished_end, load, start, act, failures, clear, reveal, save_settings, hide, take_sent, clip::clips, clip::clip_text, clip::clip_picture, clip::clip_pin, clip::clip_edit, clip::clip_forget, clip::clip_pause, clip::clip_show, catch::bar_go, ai::ai_state, ai::ai_refresh, ai::ai_connect, ai::ai_forget, ai::ai_choose, ai::ai_send, ai::ai_answer, ai::ai_stop, ai::ai_end, history::version_drop, history::version_text, history::history_clear, history::history_files, ai::ai_undo, ai::ai_keep, ai::ai_chats, ai::ai_open, ai::ai_drop, clip::clip_use, clip::clip_target, clip_read, clip_write,
             files::files_ready, files::window_new, files::view_open, files::view_take, files::take_open, files::take_reveal, share::share_start, share::share_open, share::share_state, share::share_stop, files::show_copier, files::list, files::places, files::search, files::folder_sizes, files::peek,
             files::watch, files::create, files::rename, files::delete, files::undo, files::bin_list, files::bin_restore, files::bin_empty,
             files::bin_delete, files::open_path, files::terminal, files::properties, files::menu_open, files::menu_sub, files::menu_run, files::menu_close, files::make_shortcut, files::elevated,
@@ -611,7 +616,7 @@ fn main() {
             tools::sheet, tools::archive_list, tools::warm, tools::largest, tools::recent, tools::duplicates, tools::checksums, tools::lockers,
             tools::convert, tools::into_folder, tools::network, tools::map_drive,
             find::grep, code::text_open, code::text_save, code::live_put, code::live_drop, edit::hold, edit::file_time, edit::save_file, lock::key_of, lock::key_keep, pack::pack_unlocked, pack::pack_locked, lock::unlock, lock::readable, lock::without_password, lock::is_locked, lock::pdf_protect, lock::zip_locked, pack::pack_list, pack::pack_take, pack::pack_extract, sync::compare, sync::sync_run,
-            media::read_text, media::video_make, media::pdf_pages, media::pdf_merge, media::pdf_split, media::pdf_arrange, media::read_picture, media::picture_words, erase::photo_erase, erase::photo_heal, erase::photo_spot, erase::photo_open, page::page_done, page::page_parts, page::page_show, page::page_same, page::page_marks, page::page_cut, page::page_words, page::page_stamp, page::page_pictures,
+            media::read_text, media::video_make, media::pdf_pages, media::pdf_merge, media::pdf_split, media::pdf_arrange, media::read_picture, media::picture_words, erase::photo_erase, erase::photo_heal, erase::photo_spot, erase::photo_open, page::page_done, page::page_parts, page::page_show, page::page_same, page::page_marks, page::page_cut, page::page_picture, page::page_words, page::page_stamp, page::page_pictures,
             tidy::empty_folders, tidy::temp_files, tidy::disk_map, tidy::tags, tidy::tag, tidy::tagged, tidy::present,
             tidy::rules_get, tidy::rules_try, tidy::rules_set, tidy::rules_run])
         .on_window_event(|w, e| {
@@ -671,6 +676,7 @@ fn main() {
                 ai::start(d.join("ai"));
                 photos::start(&h, d.join("photo words.json"), settings.photo_words);
                 grow::start(&h, d.join("sizes"));
+                history::set_room(settings.history_room);
                 history::start(&h, d.join("history"), history::folders(&h));
             }
             if let Ok(d) = app.path().home_dir() {

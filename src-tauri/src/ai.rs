@@ -596,7 +596,7 @@ fn read_openai(p: &Provider, r: impl BufRead, mut told: impl FnMut(&str, &str) -
 
 /* The conversation */
 
-#[derive(Default)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 struct Log {
     /// Whose form the messages have.
     provider: String,
@@ -774,6 +774,92 @@ pub fn ai_end(chat: String) {
         c.turn.fetch_add(1, SeqCst);
     }
 }
+/* Chats that stay. They can hold what was read from files, so they are encrypted like the keys. */
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Kept {
+    id: String,
+    title: String,
+    folder: String,
+    /// In milliseconds since 1970.
+    time: u64,
+}
+#[derive(Serialize, Deserialize)]
+struct Tape {
+    log: Log,
+    /// What the window showed.
+    tape: Value,
+    next: u32,
+}
+static SHELF: Mutex<()> = Mutex::new(());
+const MOST: usize = 200;
+
+fn shelf() -> Res<PathBuf> {
+    let d = config().0.parent().ok_or("Chats have no place yet")?.join("chats");
+    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    Ok(d)
+}
+fn chat_file(id: &str) -> Res<PathBuf> {
+    if id.is_empty() || id.len() > 40 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("This is not a chat".into());
+    }
+    Ok(shelf()?.join(format!("{id}.chat")))
+}
+fn unpack<T: serde::de::DeserializeOwned>(f: &std::path::Path) -> Option<T> {
+    std::fs::read(f).ok().and_then(|b| open_up(&b)).and_then(|b| serde_json::from_slice(&b).ok())
+}
+fn pack_up(f: &std::path::Path, v: &impl Serialize) -> Res<()> {
+    let b = lock_up(&serde_json::to_vec(v).map_err(|e| e.to_string())?).ok_or("Windows could not encrypt the chat, so it was not saved")?;
+    edit::replace(f, &b)
+}
+#[tauri::command(async)]
+pub fn ai_keep(chat: String, title: String, folder: String, tape: Value) -> Res<()> {
+    let file = chat_file(&chat)?;
+    let Some(c) = CHATS.get_or_init(Default::default).lock().unwrap().get(&chat).cloned() else { return Ok(()) };
+    let log = c.log.lock().unwrap().clone();
+    let _one = SHELF.lock().unwrap_or_else(|e| e.into_inner());
+    pack_up(&file, &Tape { log, tape, next: c.next.load(SeqCst) })?;
+    let list = shelf()?.join("list");
+    let mut l: Vec<Kept> = unpack(&list).unwrap_or_default();
+    l.retain(|k| k.id != chat);
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    l.insert(0, Kept { id: chat, title, folder, time });
+    for k in l.drain(MOST.min(l.len())..) {
+        let _ = chat_file(&k.id).map(std::fs::remove_file);
+    }
+    pack_up(&list, &l)
+}
+/// Newest first.
+#[tauri::command(async)]
+pub fn ai_chats() -> Vec<Kept> {
+    let _one = SHELF.lock().unwrap_or_else(|e| e.into_inner());
+    shelf().ok().and_then(|d| unpack(&d.join("list"))).unwrap_or_default()
+}
+/// What the chat showed, and which of its changes can still be taken back.
+#[tauri::command(async)]
+pub fn ai_open(chat: String) -> Res<Value> {
+    let file = chat_file(&chat)?;
+    let t: Tape = {
+        let _one = SHELF.lock().unwrap_or_else(|e| e.into_inner());
+        unpack(&file).ok_or("This chat is no longer there")?
+    };
+    let c = CHATS.get_or_init(Default::default).lock().unwrap().entry(chat).or_insert_with(|| Arc::new(Chat { log: Mutex::new(t.log), next: AtomicU32::new(t.next), ..Default::default() })).clone();
+    let live: Vec<u32> = c.changes.lock().unwrap().keys().copied().collect();
+    Ok(json!({ "tape": t.tape, "live": live }))
+}
+/// Deletes one chat, or all of them.
+#[tauri::command(async)]
+pub fn ai_drop(chat: Option<String>) -> Res<()> {
+    let _one = SHELF.lock().unwrap_or_else(|e| e.into_inner());
+    let list = shelf()?.join("list");
+    let l: Vec<Kept> = unpack(&list).unwrap_or_default();
+    let (gone, stay): (Vec<Kept>, Vec<Kept>) = l.into_iter().partition(|k| chat.as_ref().is_none_or(|c| *c == k.id));
+    for k in gone {
+        let _ = chat_file(&k.id).map(std::fs::remove_file);
+    }
+    pack_up(&list, &stay)
+}
+
 /// Takes one change back, if nothing else touched it since.
 #[tauri::command(async)]
 pub fn ai_undo(chat: String, change: u32) -> Res<()> {
@@ -802,6 +888,34 @@ mod tests {
         assert!(!o.iter().any(|m| m.contains("whisper") || m.contains("tts")));
         assert_eq!(order(&["llama-3.1-8b-instant", "llama-3.3-70b-versatile"])[0], "llama-3.3-70b-versatile");
         assert_eq!(order(&["grok-3", "grok-4", "grok-4-fast"])[0], "grok-4");
+    }
+    #[test]
+    fn chats_stay() {
+        let dir = std::env::temp_dir().join(format!("glide-chats-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        config().0 = dir.join("ai");
+        for id in ["one1", "two2"] {
+            self::chat(id).next.store(7, SeqCst);
+            ai_keep(id.into(), format!("About {id}"), "C:\\Work".into(), json!([{ "type": "me", "text": "private words" }])).unwrap();
+        }
+        // As after a restart: nothing of it is in memory.
+        CHATS.get().unwrap().lock().unwrap().clear();
+        assert_eq!(ai_chats().iter().map(|k| k.title.as_str()).collect::<Vec<_>>(), ["About two2", "About one1"]);
+        let o = ai_open("one1".into()).unwrap();
+        assert_eq!((o["tape"][0]["text"].as_str(), o["live"].as_array().unwrap().len()), (Some("private words"), 0));
+        assert_eq!(self::chat("one1").next.load(SeqCst), 7);
+        for f in std::fs::read_dir(dir.join("chats")).unwrap().flatten() {
+            let b = std::fs::read(f.path()).unwrap();
+            assert!(!b.windows(7).any(|w| w == b"private") && !b.windows(5).any(|w| w == b"About"));
+        }
+        for id in ["", "..\\ai", "a/b", "C:x"] {
+            assert!(ai_open(id.into()).is_err());
+        }
+        ai_drop(Some("one1".into())).unwrap();
+        assert!(ai_open("one1".into()).is_err() && ai_chats().len() == 1);
+        ai_drop(None).unwrap();
+        assert_eq!((ai_chats().len(), std::fs::read_dir(dir.join("chats")).unwrap().count()), (0, 1));
+        let _ = std::fs::remove_dir_all(dir);
     }
     #[test]
     fn addresses() {

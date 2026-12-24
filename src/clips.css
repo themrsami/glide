@@ -3,24 +3,24 @@
 
 body { background: var(--bg); }
 header { display: flex; align-items: center; gap: 4px; padding: 10px 10px 6px 12px; }
-.seek { flex: 1; display: flex; align-items: center; gap: 9px; height: 38px; padding: 0 12px; border-radius: 11px; background: var(--card); }
-.seek:focus-within { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.seek { flex: 1; display: flex; align-items: center; gap: 9px; height: 38px; padding: 0 12px; border-radius: 12px; background: var(--bg); box-shadow: var(--in-s); }
+.seek:focus-within { box-shadow: inset 0 0 0 1.5px var(--accent), var(--in-s); }
 .seek svg { width: 16px; fill: none; stroke: var(--dim); stroke-width: 1.4; stroke-linecap: round; flex: none; }
 .seek input { flex: 1; min-width: 0; border: 0; background: none; outline: 0; user-select: text; }
 .seek input::placeholder { color: var(--dim); }
-.icon.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.icon.on { color: var(--accent); background: var(--bg); box-shadow: var(--in-s); }
 
-#tabs { display: flex; gap: 1px; padding: 2px 10px 8px; overflow-x: auto; flex: none; }
+#tabs { display: flex; gap: 2px; padding: 5px 12px 9px; overflow-x: auto; flex: none; }
 #tabs button { border: 0; background: none; border-radius: 9px; padding: 5px 7px; color: var(--dim); font-weight: 540; font-size: 13.5px; white-space: nowrap; }
 #tabs button:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 6%, transparent); }
-#tabs [aria-selected="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); font-weight: 620; }
+#tabs [aria-selected="true"] { color: var(--accent); background: var(--card); box-shadow: var(--up-s); font-weight: 620; }
 
-#list { padding: 0 12px 12px; gap: 6px; outline: 0; scroll-padding: 34px 0 10px; }
+#list { padding: 0 12px 12px; gap: 10px; outline: 0; scroll-padding: 34px 0 10px; }
 #list.grid { display: grid; grid-template-columns: 1fr 1fr; align-content: start; }
 #list.grid > :is(.when, .none) { grid-column: 1 / -1; }
 .when { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 6px 4px 4px; font-size: 13px; font-weight: 560; color: var(--dim); flex: none; }
 
-.clip { position: relative; flex: none; display: grid; gap: 6px; padding: 10px 12px 8px; border-radius: 13px; background: var(--card); border: 1.5px solid transparent; min-width: 0; overflow: hidden; }
+.clip { position: relative; flex: none; display: grid; gap: 6px; padding: 10px 12px 8px; border-radius: 14px; background: var(--card); box-shadow: var(--up-s); border: 1.5px solid transparent; min-width: 0; overflow: hidden; }
 .clip:hover { background: var(--raise); }
 .clip.here { border-color: var(--accent); background: var(--raise); }
 .clip.on { background: color-mix(in srgb, var(--accent) 18%, var(--card)); }
@@ -40,7 +40,7 @@ header { display: flex; align-items: center; gap: 4px; padding: 10px 10px 6px 12
 .clip .file { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .clip .file svg, .clip .file img { width: 20px; height: 20px; flex: none; }
 .clip .file.gone { opacity: .5; text-decoration: line-through; }
-.clip textarea { width: 100%; height: 150px; resize: none; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; background: var(--bg); color: var(--ink); font: inherit; outline-color: var(--accent); user-select: text; }
+.clip textarea { width: 100%; height: 150px; resize: none; border: 0; box-shadow: var(--in-s); border-radius: 10px; padding: 8px 10px; background: var(--bg); color: var(--ink); font: inherit; outline-color: var(--accent); user-select: text; }
 
 .acts { position: absolute; right: 6px; bottom: 5px; display: none; gap: 1px; background: var(--raise); border-radius: 10px; padding-left: 4px; box-shadow: -10px 0 10px var(--raise); }
 .clip:is(:hover, .here):not(.editing) .acts { display: flex; }
@@ -56,7 +56,7 @@ header { display: flex; align-items: center; gap: 4px; padding: 10px 10px 6px 12
 .none strong { display: block; color: var(--ink); font-size: 16px; margin-bottom: 4px; }
 footer { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 6px 16px 8px; font-size: 12.5px; color: var(--dim); border-top: 1px solid var(--line); flex: none; }
 footer .link { margin-left: auto; }
-.pop { position: fixed; top: 50px; right: 10px; z-index: 10; background: var(--raise); border: 1px solid var(--line); border-radius: 13px; padding: 5px; display: grid; box-shadow: 0 10px 30px rgb(0 0 0 / .2); }
+.pop { position: fixed; top: 50px; right: 10px; z-index: 10; background: var(--raise); border: 1px solid var(--line); border-radius: 13px; padding: 5px; display: grid; box-shadow: var(--float); }
 .pop button { border: 0; background: none; border-radius: 8px; padding: 7px 18px 7px 12px; text-align: left; }
 .pop button:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); }
 #toast { bottom: 50px; left: 14px; right: 14px; padding: 9px 14px; z-index: 12; }

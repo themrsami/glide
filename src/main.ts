@@ -233,7 +233,9 @@ $("set-winv").onchange = () => save({ winV: $<HTMLInputElement>("set-winv").chec
 /** Folders whose files keep their earlier versions. */
 async function historySettings(host: HTMLElement, s: Settings, save: (p: Partial<Settings>) => Promise<unknown>) {
   const [folders, files, bytes] = await invoke<[string[], number, number]>("history_state");
-  host.hidden = !s.history;
+  host.hidden = !s.history && !files;
+  const more = el("div", "held");
+  heldFiles(more, s, files, bytes, save);
   host.replaceChildren(
     ...folders.map((f) => {
       const b = button("", "chip", () => save({ historyIn: folders.filter((x) => x !== f) }));
@@ -245,8 +247,56 @@ async function historySettings(host: HTMLElement, s: Settings, save: (p: Partial
       const f = await open({ directory: true });
       if (typeof f === "string" && !folders.some((x) => `${f}\\`.toLowerCase().startsWith(`${x}\\`.toLowerCase()))) save({ historyIn: [...folders, f] });
     }),
-    el("span", "dim", files ? `${num.format(files)} ${files === 1 ? "file" : "files"}, ${size(bytes)}` : ""),
+    more,
   );
+}
+/** How much room the versions take, whose they are, and cleaning up. */
+interface Held { path: string; count: number; size: number; time: number; gone: boolean }
+let heldOpen = false;
+async function heldFiles(host: HTMLElement, s: Settings, files: number, bytes: number, save: (p: Partial<Settings>) => Promise<unknown>) {
+  const l = await invoke<Held[]>("history_files");
+  const room = el("div", "seg");
+  room.setAttribute("role", "radiogroup");
+  room.setAttribute("aria-label", "The most room they may take");
+  for (const [mb, t] of [[512, "500 MB"], [1024, "1 GB"], [2048, "2 GB"], [5120, "5 GB"], [10240, "10 GB"]] as [number, string][]) {
+    const b = button(t, "", () => save({ historyRoom: mb }));
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", String((s.historyRoom ?? 2048) === mb));
+    room.append(b);
+  }
+  const top = el("div", "held-row");
+  top.append(el("span", "dim", "Use at most"), room);
+  const old = l.reduce((n, h) => n + h.size, 0);
+  const sum = el("div", "held-row");
+  sum.append(el("span", "dim", files ? `${size(bytes)} used for ${num.format(files)} ${files === 1 ? "file" : "files"}${old ? `, ${size(old)} of it earlier versions` : ""}` : "Nothing is kept yet"));
+  if (s.history ? l.length : files) {
+    const b = button(s.history ? "Delete earlier versions" : "Delete all that was kept", "btn", async () => {
+      if (!b.dataset.sure) return void ((b.dataset.sure = "1"), (b.textContent = `Delete ${size(s.history ? old : bytes)} for good?`));
+      await call("history_clear");
+      toast("Cleaned up. Your files themselves were not touched");
+      drawDetails();
+    });
+    sum.append(b);
+  }
+  const d = document.createElement("details");
+  d.open = heldOpen;
+  d.ontoggle = () => ((heldOpen = d.open), layout());
+  d.append(el("summary", "link", "Files with earlier versions"));
+  for (const h of l.slice(0, 60)) {
+    const r = el("div", "held-file");
+    const n = el("span", "cut", base(h.path));
+    n.title = h.path;
+    const x = button("Delete", "link", async () => {
+      if (!x.dataset.sure) return void ((x.dataset.sure = "1"), (x.textContent = "Sure?"));
+      await call("version_drop", { path: h.path, ids: null });
+      drawDetails();
+    });
+    r.append(n, el("span", "dim", `${num.format(h.count)} ${h.count === 1 ? "version" : "versions"}, ${size(h.size)}${h.gone ? ", file is gone" : ""}`), x);
+    d.append(r);
+  }
+  if (l.length > 60) d.append(el("p", "dim", `and ${num.format(l.length - 60)} smaller ones`));
+  host.replaceChildren(...(s.history ? [top] : []), sum, ...(l.length ? [d] : []));
+  layout();
 }
 async function drawDetails() {
   historySettings($("history"), settings, save).then(layout);

@@ -3,10 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm, pane, parent, prefs, real, save, title } from "./files";
 import { $, base, button, el, num, toast } from "./jobs";
+import { when } from "./names";
 
 interface Provider { id: string; name: string; kind: string; base: string; models: string[]; hint: string }
 interface State { providers: Provider[]; provider: string; model: string; picked: boolean; outside: boolean }
-interface Change { change: number; what: string; path?: string; dir?: boolean; count?: number; rows?: (string | [string, string])[]; before?: string | null; after?: string | null }
+interface Change { change: number; what: string; path?: string; dir?: boolean; count?: number; rows?: (string | [string, string])[]; before?: string | null; after?: string | null; undone?: boolean }
 type News =
   | { type: "text" | "think" | "tool" | "error"; text: string }
   | { type: "run"; tag: string; name: string; args: Record<string, unknown> }
@@ -14,6 +15,11 @@ type News =
   | { type: "ask"; ask: number; kind: string; title: string; detail: string }
   | ({ type: "change" } & Change)
   | { type: "done"; used: [number, number] };
+
+/** What a chat showed, so it can be shown again. */
+type Taped = { type: "me"; text: string; folder: string } | { type: "stop" } | News;
+interface Kept { id: string; title: string; folder: string; time: number }
+const LAST = "ask-chat";
 
 /** Where each provider answers, and where its keys are made. */
 const KNOWN: [id: string, name: string, kind: string, base: string, keys: string, looks?: RegExp][] = [
@@ -97,7 +103,8 @@ function build() {
   name.title = "Choose the model";
   head.append(name, el("span", "grow"),
     icon("New chat", '<path d="M8 3.500v9M3.500 8h9"/>', fresh),
-    icon("AI settings", '<path d="M2 4.500h6M12 4.500h2M2 11.500h2M8 11.500h6"/><circle cx="10" cy="4.500" r="1.800"/><circle cx="6" cy="11.500" r="1.800"/>', () => (desk.hidden || !state.providers.length ? setup() : chat())),
+    icon("Chats", '<path d="M13.500 8A5.500 5.500 0 1 1 11.600 3.800M13.500 2.500v3h-3M8 5v3.200l2.200 1.300"/>', () => (desk.hidden || desk.dataset.at !== "chats" ? chats() : state.providers.length ? chat() : setup())),
+    icon("AI settings", '<path d="M2 4.500h6M12 4.500h2M2 11.500h2M8 11.500h6"/><circle cx="10" cy="4.500" r="1.800"/><circle cx="6" cy="11.500" r="1.800"/>', () => (desk.hidden || desk.dataset.at || !state.providers.length ? ((desk.dataset.at = ""), setup()) : chat())),
     icon("Close (Ctrl+I)", '<path d="m4 4 8 8M12 4l-8 8"/>', () => toggle(false)));
   log = el("div", "ask-log");
   log.tabIndex = -1;
@@ -124,7 +131,9 @@ function build() {
     if (e.key === "Escape") busy ? stop() : pane().scroll.focus();
     if (/^(f5|f7)$/i.test(e.key) || (e.ctrlKey && /^[rgjufps]$/i.test(e.key))) e.preventDefault();
   };
+  const last = localStorage.getItem(LAST);
   fresh();
+  if (last && state.providers.length) reopen(last, true);
 }
 const fit = () => ((box.style.height = "0"), (box.style.height = `${Math.min(200, box.scrollHeight)}px`));
 const where = () => {
@@ -138,6 +147,8 @@ addEventListener("glide:place", where);
 function fresh() {
   if (id) invoke("ai_end", { chat: id });
   id = Math.random().toString(36).slice(2);
+  tape = [];
+  localStorage.removeItem(LAST);
   works(false);
   if (!state.providers.length) return setup();
   const none = el("div", "ask-none");
@@ -148,6 +159,7 @@ function fresh() {
   chat();
 }
 function chat() {
+  desk.dataset.at = "";
   desk.hidden = true;
   log.hidden = false;
   names();
@@ -169,6 +181,84 @@ function works(on: boolean) {
   send.title = on ? "Stop (Esc)" : "Send (Enter)";
   send.setAttribute("aria-label", send.title);
   host.classList.toggle("busy", on);
+}
+
+/* Chats that stay */
+
+let tape: Taped[] = [];
+/** An old chat is being shown: nothing in it happens again. */
+let playing = false;
+let live = new Set<number>();
+function record(n: Taped) {
+  if (n.type === "tool" || n.type === "ask") return;
+  const last = tape.at(-1);
+  if ((n.type === "text" || n.type === "think") && last?.type === n.type) return void ((last as { text: string }).text += n.text);
+  const c = { ...n };
+  // Very large files are named, not kept twice.
+  if (c.type === "change" && (c.before?.length ?? 0) + (c.after?.length ?? 0) > 4e5) c.before = c.after = null;
+  tape.push(c);
+}
+function keepChat() {
+  const me = tape[0];
+  if (me?.type !== "me") return;
+  localStorage.setItem(LAST, id);
+  const name = me.text.trim().split("\n", 1).join("").slice(0, 120);
+  invoke("ai_keep", { chat: id, title: name, folder: me.folder, tape }).catch((e) => toast(String(e)));
+}
+async function reopen(to: string, quiet = false) {
+  if (busy) await stop();
+  const r = await invoke<{ tape: Taped[]; live: number[] }>("ai_open", { chat: to }).catch((e) => (quiet || toast(String(e)), null));
+  // Something may have been written while it was being read.
+  if (!r || (quiet && tape.length)) return;
+  id = to;
+  tape = r.tape;
+  live = new Set(r.live);
+  localStorage.setItem(LAST, id);
+  log.replaceChildren();
+  playing = true;
+  tape.forEach(play);
+  if (!/^(done|error|stop)$/.test(tape.at(-1)?.type ?? "done")) end();
+  playing = false;
+  chat();
+  log.scrollTop = log.scrollHeight;
+}
+async function chats() {
+  const l = await invoke<Kept[]>("ai_chats");
+  const page = el("div", "ask-chats");
+  const rows = el("div", "ask-olds");
+  const find = Object.assign(document.createElement("input"), { placeholder: "Find a chat", className: "filter" });
+  find.setAttribute("aria-label", "Find a chat");
+  const list = () => {
+    const words = find.value.toLowerCase().split(/\s+/);
+    rows.replaceChildren(...l.filter((k) => words.every((w) => `${k.title} ${k.folder}`.toLowerCase().includes(w))).map((k) => {
+      const r = el("div", k.id === id ? "ask-old on" : "ask-old");
+      const b = button("", "", () => reopen(k.id));
+      b.append(el("span", "cut", k.title), el("span", "dim cut", [k.folder && title(k.folder), when(k.time)].filter(Boolean).join(", ")));
+      b.title = k.title;
+      r.append(b, icon("Delete this chat", '<path d="m4 4 8 8M12 4l-8 8"/>', async () => {
+        await invoke("ai_drop", { chat: k.id });
+        if (k.id === id) fresh();
+        chats();
+      }));
+      return r;
+    }));
+  };
+  find.oninput = list;
+  list();
+  page.append(el("strong", "", "Chats"), ...(l.length > 6 ? [find] : []), l.length ? rows : el("p", "dim", "Your chats will be listed here."), el("p", "dim", "They stay on this PC, encrypted for your Windows account."));
+  if (l.length > 1) {
+    const all = button("Delete all chats", "btn", async () => {
+      if (!all.dataset.sure) return void ((all.dataset.sure = "1"), (all.textContent = `Delete all ${num.format(l.length)} for good?`));
+      await invoke("ai_drop", { chat: null });
+      fresh();
+      chats();
+    });
+    page.append(all);
+  }
+  desk.replaceChildren(page);
+  desk.dataset.at = "chats";
+  desk.hidden = false;
+  log.hidden = true;
 }
 
 /** The models of all providers, with a box to find one. */
@@ -335,22 +425,27 @@ async function go() {
   const text = box.value.trim();
   if (!text || busy) return;
   const p = pane();
+  if (!desk.hidden) chat();
   log.querySelector(".ask-none")?.remove();
   box.value = "";
   fit();
   works(true);
-  (part = think = null), (steps = new Map()), (made = []);
   wait = el("div", "ask-wait", "Thinking");
-  put(el("div", "ask-me", text));
+  const me: Taped = { type: "me", text, folder: real(p.path) ? p.path : "" };
+  record(me);
+  play(me);
   log.scrollTop = log.scrollHeight;
   try {
     await invoke("ai_send", { chat: id, folder: real(p.path) ? p.path : null, selected: p.selected.map((i) => i.path), text });
+    keepChat();
   } catch (e) {
+    record({ type: "error", text: String(e) });
     end(String(e));
   }
 }
 async function stop() {
   await invoke("ai_stop", { chat: id });
+  record({ type: "stop" });
   end("Stopped", true);
 }
 function end(why = "", calm = false) {
@@ -370,6 +465,7 @@ function end(why = "", calm = false) {
       toast("All taken back");
     }));
   }
+  if (!playing) keepChat();
 }
 
 let parse: ((t: string) => string) | null = null;
@@ -415,7 +511,17 @@ const MAKES = /^(write_file|edit_file|make_folder|move_items|copy_item|delete_it
 
 getCurrentWindow().listen<News & { chat: string }>("ai", ({ payload: n }) => {
   if (n.chat !== id || !busy) return;
-  if (n.type === "text") {
+  record(n);
+  play(n);
+  if (n.type === "change") keepChat();
+});
+function play(n: Taped) {
+  if (n.type === "me") {
+    flush();
+    (part = think = null), (steps = new Map()), (made = []);
+    put(el("div", "ask-me", n.text));
+  } else if (n.type === "stop") end("Stopped", true);
+  else if (n.type === "text") {
     if (!part) (part = put(el("article", "paper ask-it"))), (written = "");
     written += n.text;
     drawing ||= requestAnimationFrame(flush);
@@ -461,7 +567,7 @@ getCurrentWindow().listen<News & { chat: string }>("ai", ({ payload: n }) => {
     end();
     if (n.used[0]) put(el("div", "ask-note", `${num.format(n.used[0])} tokens read, ${num.format(n.used[1])} written`));
   }
-});
+}
 
 function question(n: { ask: number; kind: string; title: string; detail: string }) {
   const q = el("div", "ask-q");
@@ -490,6 +596,8 @@ async function back(n: number, e: HTMLElement) {
     e.classList.add("undone");
     e.querySelector(".ask-undo")?.replaceWith(el("span", "dim", "Taken back"));
     made = made.filter((m) => m.n !== n);
+    for (const t of tape) if (t.type === "change" && t.change === n) t.undone = true;
+    keepChat();
     return true;
   } catch (x) {
     toast(String(x));
@@ -526,11 +634,14 @@ function change(c: Change) {
   }
   const u = button("Undo", "link ask-undo", () => back(c.change, d));
   u.addEventListener("click", (e) => e.preventDefault());
-  s.append(el("span", "grow"), u);
+  const can = !c.undone && (!playing || live.has(c.change));
+  s.append(el("span", "grow"), ...(can ? [u] : c.undone ? [el("span", "dim", "Taken back")] : []));
+  d.classList.toggle("undone", !!c.undone);
   d.append(s);
   if (rows.childElementCount) d.append(rows);
   else d.classList.add("bare");
-  made.push({ n: c.change, e: put(d) });
+  put(d);
+  if (can) made.push({ n: c.change, e: d });
 }
 
 /** Changed lines with two lines around them. */

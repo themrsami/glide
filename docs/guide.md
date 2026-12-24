@@ -61,7 +61,7 @@ see which program is using a file, copy names, largest files, find duplicates (c
 | Compare and sync folders | Home, or Quick tools with two folders selected | Shows the differences first. Update, make the same, or both ways. Replaced and removed files go to the Recycle Bin where the drive has one. Files changed since the comparison are left alone |
 | Shelf | Ctrl+B, or drag files to the bottom edge | Collects files from several folders |
 | Edit a photo | E in the viewer | Crop, straighten, light and colour, drawing and text, changing the text that is in the picture, hiding, Retouch (H: brushes for healing, cloning, lightening, darkening, blur, colour and red eyes; `[` and `]` change the size), and Remove, which fills the gap from its surroundings. Saving keeps the camera data and puts the old file in the Recycle Bin |
-| Earlier versions | Right-click a file, Quick tools | Every change to files in Documents and Desktop is kept, whichever program made it: 25 MB a file at most, 2 GB in all. Folders are chosen in the settings. "Files gone from here" brings back deleted ones |
+| Earlier versions | Right-click a file, Earlier versions | Every change to files in Documents and Desktop is kept, whichever program made it: 25 MB a file at most. Click a version to open it; "What changed" compares text with the file now, "Bring back" puts it in place, × deletes it. The settings choose the folders and the room they may take (2 GB at first), show which files take the most, and delete all of it. "Files gone from here" brings back deleted ones |
 | Similar photos | Right-click a folder, Quick tools | Finds the same photo in other sizes or sent by a messenger, and photos taken in a row. The best of each comes first |
 | Words in photos | Just search | Photos are read in the background while the PC is plugged in. What was read stays on this PC |
 | Check every copy | Settings | Reads each copy back from the drive and compares it. When moving, the original is only deleted after that |
@@ -72,7 +72,8 @@ see which program is using a file, copy names, largest files, find duplicates (c
 | Servers (SSH) | Type name@server as the address, or Ctrl+K | Files of a server as a folder: copy, upload, rename, delete, open and save back. Uses the SSH of Windows with its keys and settings. Passwords are never saved |
 | Folders beside Open and Save windows | Settings | When another program asks for a file, a small bar next to its window lists the folders open in Glide. A click takes the window there, keeping the name typed |
 | Choosing files in Glide | Everywhere in Glide | Glide's own window for choosing files and folders |
-| Edit a PDF page | PDF viewer, Edit page | Delete, move (drag or arrow keys) and change the words of any line. New words use the line's own font when it has the letters, otherwise the standard font most like it |
+| Edit a PDF page | PDF viewer, Edit (E), Words and objects | Delete, move (drag or arrow keys) and change the words of any line. New words use the line's own font when it has the letters, otherwise the standard font most like it |
+| Edit a PDF page like a photo | PDF viewer, Edit (E), Like a photo | Everything the photo editor does, on a page: read and change text in scans and pictures (Urdu too), Heal, Clone, Remove, Hide, Draw, Crop. The wheel moves the page, Ctrl+wheel zooms. The saved page is a picture at 300 dots to the inch, and what was on it before leaves the file; other pages stay as they are and the old file goes to the Recycle Bin |
 | Workspaces | Right-click a tab, or Ctrl+K | Keeps a set of tabs and split views under a name in the sidebar |
 | Saved searches | The bookmark in the search field | A search that stays in the sidebar |
 | What grew | Right-click a drive, or the start page | Folders that got larger since last week. Sizes are noted once a day, on this PC |
@@ -92,7 +93,7 @@ Ctrl+Alt+V opens what was copied before: text, links, pictures, files, code and 
 
 ## Ask AI
 
-Ctrl+I opens a panel that works in the open folder by itself: it lists, searches, reads (also PDF, Office and text in pictures), writes, renames, moves, copies and deletes. Every change is shown and can be undone. Other folders, files that may hold passwords, and every command need a yes first.
+Ctrl+I opens a panel that works in the open folder by itself: it lists, searches, reads (also PDF, Office and text in pictures), writes, renames, moves, copies and deletes. Every change is shown and can be undone. Chats stay on this PC, encrypted for the Windows account: the clock at the top of the panel lists them, to go on with one or delete it. After a restart, changes of an old chat can no longer be undone from the panel. Other folders, files that may hold passwords, and every command need a yes first.
 
 DeepSeek, Claude, OpenAI, Gemini, OpenRouter, Grok, Kimi, GLM, Qwen, Mistral, Groq, Ollama, LM Studio and any other address that speaks like OpenAI. Keys are encrypted by Windows and stay on this PC. What the AI reads is sent to the chosen provider; with Ollama or LM Studio nothing leaves the PC. The code is in `src/ai.ts`, `src-tauri/src/ai.rs` (providers) and `src-tauri/src/ai_tools.rs` (tools and permissions).
 

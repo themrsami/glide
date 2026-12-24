@@ -738,20 +738,26 @@ fn without(d: &mut Document, ops: Vec<Operation>, res: &Dictionary, at: &[(&[usi
     Ok((out, res))
 }
 
-fn is_watermark(d: &Document, note: &Object) -> bool {
-    d.dereference(note).ok().and_then(|o| o.1.as_dict().ok()).and_then(|n| n.get_deref(b"Subtype", d).ok()).and_then(|o| o.as_name().ok()) == Some(b"Watermark")
+fn is_note(d: &Document, note: &Object, kind: &[u8]) -> bool {
+    d.dereference(note).ok().and_then(|o| o.1.as_dict().ok()).and_then(|n| n.get_deref(b"Subtype", d).ok()).and_then(|o| o.as_name().ok()) == Some(kind)
 }
-fn cut(d: &mut Document, cuts: &[Cut]) -> Res<()> {
-    let pages = d.get_pages();
-    // What all pages share moves into them, or it would keep a removed picture in the file.
-    for id in pages.values() {
-        inherit(d, *id);
+fn is_watermark(d: &Document, note: &Object) -> bool {
+    is_note(d, note, b"Watermark")
+}
+/// What all pages share moves into them, or it would keep a removed picture in the file.
+fn own_resources(d: &mut Document) {
+    for id in d.get_pages().into_values().collect::<Vec<_>>() {
+        inherit(d, id);
     }
     for o in d.objects.values_mut() {
         if let Ok(t) = o.as_dict_mut().map_err(|_| ()).and_then(|t| if t.has_type(b"Pages") { Ok(t) } else { Err(()) }) {
             t.remove(b"Resources");
         }
     }
+}
+fn cut(d: &mut Document, cuts: &[Cut]) -> Res<()> {
+    let pages = d.get_pages();
+    own_resources(d);
     let mut by: BTreeMap<u32, (Vec<&Cut>, bool)> = BTreeMap::new();
     for c in cuts {
         let e = by.entry(c.page).or_default();
@@ -933,6 +939,88 @@ pub fn page_cut(app: AppHandle, path: PathBuf, cuts: Vec<Cut>, copy: bool) -> Re
     let mut d = load(&path)?;
     cut(&mut d, &cuts)?;
     media::keep(&app, &path, d, copy, "edited")
+}
+
+/* A page as a picture */
+
+/// Width, height and number of colours of a JPEG.
+fn jpeg_size(b: &[u8]) -> Option<(u16, u16, u8)> {
+    let two = |k: usize| Some(u16::from_be_bytes([*b.get(k)?, *b.get(k + 1)?]));
+    let mut at = 2;
+    while two(0) == Some(0xFFD8) && b.get(at) == Some(&0xFF) {
+        if matches!(b.get(at + 1)?, 0xC0..=0xC3) {
+            return Some((two(at + 7)?, two(at + 5)?, *b.get(at + 9)?));
+        }
+        at += 2 + two(at + 2)? as usize;
+    }
+    None
+}
+/// The picture becomes all there is on the page. What it showed before, seen or
+/// not, leaves the file. `scale` is how many dots of the picture make a point.
+fn repaint(d: &mut Document, n: u32, jpeg: Vec<u8>, scale: f64) -> Res<()> {
+    let (w, h, colours) = jpeg_size(&jpeg).filter(|s| scale > 0.0 && s.0 > 0 && s.1 > 0).ok_or("This picture can't be put on the page")?;
+    let id = *d.get_pages().get(&n).ok_or("No such page")?;
+    own_resources(d);
+    let (wide, high) = (w as f64 / scale, h as f64 / scale);
+    let page = d.get_dictionary(id).map_err(|e| e.to_string())?;
+    let r = page_box(d, page);
+    let turned = page.get_deref(b"Rotate", d).map_or(0.0, num) % 360.0 != 0.0 || page.has(b"UserUnit");
+    // A page that kept its shape keeps its size to the point, and its links.
+    let fits = !turned && (r[2] - r[0] - wide).abs() < 1.5 && (r[3] - r[1] - high).abs() < 1.5;
+    let r = if fits { r } else { [0.0, 0.0, wide, high] };
+    let notes = page.get_deref(b"Annots", d).and_then(Object::as_array).cloned().unwrap_or_default();
+    let (links, rest): (Vec<_>, Vec<_>) = notes.into_iter().partition(|o| fits && is_note(d, o, b"Link"));
+    // Notes and form fields are in the picture now. A field that no other page shows goes too.
+    let on: HashSet<ObjectId> = rest.iter().filter_map(|o| o.as_reference().ok()).collect();
+    let mut out = on.clone();
+    for r in &on {
+        let Ok(p) = d.get_dictionary(*r).and_then(|t| t.get(b"Parent")).and_then(Object::as_reference) else { continue };
+        if d.get_dictionary(p).and_then(|t| t.get_deref(b"Kids", d)).and_then(Object::as_array).is_ok_and(|k| k.iter().all(|k| k.as_reference().is_ok_and(|k| on.contains(&k)))) {
+            out.insert(p);
+        }
+    }
+    d.objects.retain(|k, _| !out.contains(k));
+    let tidy = |t: &mut Dictionary| {
+        if let Ok(f) = t.get_mut(b"Fields").and_then(Object::as_array_mut) {
+            f.retain(|o| !o.as_reference().is_ok_and(|r| out.contains(&r)));
+        }
+    };
+    for t in d.objects.values_mut().filter_map(|o| o.as_dict_mut().ok()) {
+        tidy(t);
+        if let Ok(f) = t.get_mut(b"AcroForm").and_then(Object::as_dict_mut) {
+            tidy(f);
+        }
+    }
+    let pic = d.add_object(Stream::new(dictionary! { "Type" => "XObject", "Subtype" => "Image", "Width" => w as i64, "Height" => h as i64, "ColorSpace" => if colours == 1 { "DeviceGray" } else { "DeviceRGB" }, "BitsPerComponent" => 8, "Filter" => "DCTDecode" }, jpeg).with_compression(false));
+    let ops = vec![Operation::new("q", vec![]), Operation::new("cm", reals([r[2] - r[0], 0.0, 0.0, r[3] - r[1], r[0], r[1]])), Operation::new("Do", vec!["GlidePage".into()]), Operation::new("Q", vec![])];
+    let c = d.add_object(Stream::new(Dictionary::new(), Content { operations: ops }.encode().map_err(|e| e.to_string())?));
+    let p = d.get_dictionary_mut(id).map_err(|e| e.to_string())?;
+    for k in ["Thumb", "StructParents", "PieceInfo", "Group", "Metadata"] {
+        p.remove(k.as_bytes());
+    }
+    if !fits {
+        for k in ["CropBox", "BleedBox", "TrimBox", "ArtBox", "UserUnit"] {
+            p.remove(k.as_bytes());
+        }
+        p.set("Rotate", 0);
+        p.set("MediaBox", r.iter().map(|v| Object::Real(*v)).collect::<Vec<_>>());
+    }
+    p.set("Annots", links);
+    p.set("Contents", c);
+    p.set("Resources", dictionary! { "XObject" => dictionary! { "GlidePage" => pic } });
+    d.prune_objects();
+    Ok(())
+}
+
+/// The picture comes as raw bytes; everything else is in the headers.
+#[tauri::command(async)]
+pub fn page_picture(app: AppHandle, request: tauri::ipc::Request<'_>) -> Res<String> {
+    let tauri::ipc::InvokeBody::Raw(b) = request.body() else { return Err("No picture".into()) };
+    let get = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let path = PathBuf::from(crate::edit::percent(get("x-path")));
+    let mut d = load(&path)?;
+    repaint(&mut d, get("x-page").parse().map_err(|_| "No such page")?, b.clone(), get("x-scale").parse().unwrap_or(0.0))?;
+    media::keep(&app, &path, d, get("x-copy") == "1", "edited")
 }
 
 /* Adding text */
@@ -1243,6 +1331,42 @@ mod tests {
         let mut v = Vec::new();
         d.save_to(&mut v).unwrap();
         assert!(!v.windows(11).any(|w| w == b"SECRETPHOTO"));
+    }
+    fn picture(w: u16, h: u16) -> Vec<u8> {
+        let mut v = Vec::new();
+        jpeg_encoder::Encoder::new(&mut v, 90).encode(&vec![120; w as usize * h as usize * 3], w, h, jpeg_encoder::ColorType::Rgb).unwrap();
+        v
+    }
+    #[test]
+    fn a_page_becomes_a_picture() {
+        assert_eq!(jpeg_size(&picture(30, 40)), Some((30, 40, 3)));
+        let mut d = doc(1);
+        let id = d.get_pages()[&1];
+        let link = d.add_object(dictionary! { "Subtype" => "Link", "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()] });
+        let field = d.new_object_id();
+        let widget = d.add_object(dictionary! { "Subtype" => "Widget", "Parent" => field });
+        d.objects.insert(field, dictionary! { "FT" => "Tx", "V" => Object::string_literal("SECRETFIELD"), "Kids" => vec![widget.into()] }.into());
+        let root = d.trailer.get(b"Root").unwrap().as_reference().unwrap();
+        d.get_dictionary_mut(root).unwrap().set("AcroForm", dictionary! { "Fields" => vec![field.into()] });
+        d.get_dictionary_mut(id).unwrap().set("Annots", vec![link.into(), widget.into()]);
+        let mut small = d.clone();
+        repaint(&mut d, 1, picture(300, 400), 0.5).unwrap();
+        let p = parts(&d, 1);
+        assert_eq!((p.len(), p[0].rect), (1, [0.0, 0.0, 600.0, 800.0]));
+        assert_eq!(d.get_dictionary(id).unwrap().get(b"Annots").unwrap().as_array().unwrap().len(), 1);
+        let mut v = Vec::new();
+        d.save_to(&mut v).unwrap();
+        for t in [&b"SECRETPHOTO"[..], b"SECRETFIELD", b"Second line", b"CONFIDENTIAL"] {
+            assert!(!v.windows(t.len()).any(|w| w == t), "{}", String::from_utf8_lossy(t));
+        }
+        assert_eq!(Document::load_mem(&v).unwrap().get_pages().len(), 1);
+        // Cropped, the page takes the shape of what is left. Other pages stay as they are.
+        repaint(&mut small, 1, picture(100, 50), 0.5).unwrap();
+        assert_eq!(page_box(&small, small.get_dictionary(id).unwrap()), [0.0, 0.0, 200.0, 100.0]);
+        let mut two = doc(2);
+        repaint(&mut two, 1, picture(300, 400), 0.5).unwrap();
+        assert_eq!(texts(&two, 2)[0], "Hello world 1");
+        assert!(repaint(&mut two, 1, b"not a picture".to_vec(), 1.0).is_err());
     }
     #[test]
     fn finds_watermarks() {

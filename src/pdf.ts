@@ -469,8 +469,8 @@ export async function pdf(box: HTMLElement, i: Seen, full: boolean): Promise<Ext
     }
   }
 
-  /** This page as a picture. */
-  const drawn2 = async (scale: number) => {
+  /** This page as a picture, with its marks. `scale` is dots to a point. */
+  const paper = async (scale: number) => {
     const p = await doc.getPage(view.currentPageNumber);
     const one = p.getViewport({ scale: 1 });
     const v = p.getViewport({ scale: Math.min(scale, 5000 / Math.max(one.width, one.height)) });
@@ -478,7 +478,11 @@ export async function pdf(box: HTMLElement, i: Seen, full: boolean): Promise<Ext
     c.width = v.width;
     c.height = v.height;
     await p.render({ canvas: c, viewport: v, intent: "print", annotationMode: lib.AnnotationMode.ENABLE_STORAGE, printAnnotationStorage: doc.annotationStorage.print }).promise;
-    return new Uint8Array(await (await new Promise<Blob>((ok) => c.toBlob((b) => ok(b!)))).arrayBuffer());
+    return { pic: c, scale: v.scale };
+  };
+  const drawn2 = async (scale: number) => {
+    const { pic } = await paper(scale);
+    return new Uint8Array(await (await new Promise<Blob>((ok) => pic.toBlob((b) => ok(b!)))).arrayBuffer());
   };
   const more = tool("More", '<path d="M3.500 8h.1M8 8h.1M12.500 8h.1"/>', () => {
     if (list.isConnected) return list.remove();
@@ -499,7 +503,46 @@ export async function pdf(box: HTMLElement, i: Seen, full: boolean): Promise<Ext
   const change = async () => {
     if ((await settled()) && (await editPage(doc, i, view.currentPageNumber))) again();
   };
-  entry("Edit page", change);
+  /** This page in the photo editor, with all of its tools. Saving puts it back into the document. */
+  const retouch = async () => {
+    if (!(await settled())) return;
+    const n = view.currentPageNumber;
+    const [{ pic, scale }, { editPhoto }] = await Promise.all([paper(300 / 72), import("./photo")]);
+    if (gone) return;
+    const host = el("div", "stagebox");
+    const was = { ...extra };
+    let saved = false;
+    const close = () => {
+      host.remove();
+      box.style.display = "";
+      Object.assign(extra, was);
+      saved ? again() : scroll.focus();
+    };
+    box.after(host);
+    box.style.display = "none";
+    const store = async (jpeg: Uint8Array, copy: boolean) => {
+      const name = await invoke<string>("page_picture", jpeg, { headers: { "x-path": encodeURIComponent(i.path), "x-page": String(n), "x-scale": String(scale), "x-copy": copy ? "1" : "" } });
+      saved ||= !copy;
+      return name;
+    };
+    await editPhoto(host, i, extra, close, undefined, { name: `${i.name}, page ${num.format(n)}`, pic, store }).catch((e) => (close(), Promise.reject(e)));
+  };
+  const ways = el("div", "pdf-more pdf-ways");
+  const way = (name: string, about: string, run: () => Promise<unknown>) => {
+    const b = button(name, "", () => (ways.remove(), run().catch((e) => toast(String((e as Error)?.message ?? e)))));
+    b.append(el("span", "dim", about));
+    ways.append(b);
+  };
+  way("Words and objects", "Change, move or delete them. Text stays text", change);
+  way("Like a photo", "Read and change any text, Urdu too, Heal, Clone, Remove, Hide, Draw", retouch);
+  const edit = button("Edit", "btn flat", () => {
+    if (ways.isConnected) return ways.remove();
+    ways.style.right = `${Math.max(8, main.getBoundingClientRect().right - edit.getBoundingClientRect().right)}px`;
+    main.append(ways);
+    ways.querySelector("button")!.focus();
+    setTimeout(() => addEventListener("pointerdown", (e) => ways.contains(e.target as Node) || edit.contains(e.target as Node) || ways.remove(), { once: true, capture: true }));
+  });
+  edit.title = "Change what is on this page (E)";
   entry("Remove a watermark", async () => {
     if ((await settled()) && (await removeMarks(i))) again();
   });
@@ -556,9 +599,8 @@ export async function pdf(box: HTMLElement, i: Seen, full: boolean): Promise<Ext
       editor(MODE.HIGHLIGHT, "Highlight", '<path d="m5 9 5.500-5.500 2.500 2.500L7.500 11.500H5zM3 13.500h10"/>'),
       editor(MODE.FREETEXT, "Write text", '<path d="M3.500 5V3.500h9V5M8 3.500v9M6.300 12.500h3.400"/>'),
       editor(MODE.INK, "Draw", '<path d="M2.500 10.500c2-5 4-7 5-6s-2.500 6-1 6.500 2.500-3 3.500-2.500-.5 2.500.5 2.500 1.500-.5 3-1.500"/>'),
-      editor(MODE.STAMP, "Sign or add a picture", '<rect x="2.500" y="3.500" width="11" height="9" rx="1.500"/><path d="m3 11 3-3 2 2 2.500-2.500L13 10"/>'),
-      tool("Edit page: select and delete anything", '<path d="M2.500 5V2.500H5M11 2.500h2.500V5M5 13.500H2.500V11"/><path d="m7 7 6.500 2.500-2.800 1.200-1.200 2.800z"/>', () => change().catch((e) => toast(String(e))))),
-    group(tool("Find (Ctrl+F)", '<circle cx="7" cy="7" r="4"/><path d="m10 10 3.500 3.500"/>', seekOpen), tool("Print (Ctrl+P)", '<path d="M4.500 6V2.500h7V6M4.500 11.500h-2V6h11v5.500h-2M4.500 9.500h7v4h-7z"/>', print), more, save),
+      editor(MODE.STAMP, "Sign or add a picture", '<rect x="2.500" y="3.500" width="11" height="9" rx="1.500"/><path d="m3 11 3-3 2 2 2.500-2.500L13 10"/>')),
+    group(tool("Find (Ctrl+F)", '<circle cx="7" cy="7" r="4"/><path d="m10 10 3.500 3.500"/>', seekOpen), tool("Print (Ctrl+P)", '<path d="M4.500 6V2.500h7V6M4.500 11.500h-2V6h11v5.500h-2M4.500 9.500h7v4h-7z"/>', print), more, edit, save),
   );
   box.prepend(bar, options);
 
@@ -573,12 +615,12 @@ export async function pdf(box: HTMLElement, i: Seen, full: boolean): Promise<Ext
   });
 
   const turn = (d: number) => (view.currentPageNumber = Math.max(1, Math.min(doc.numPages, view.currentPageNumber + d)));
-  return {
+  const extra: Extra = {
     meta,
     own: true,
     dirty: () => dirty,
     save: () => store(),
-    back: () => shut() || (mode !== MODE.NONE && (use(mode), true)),
+    back: () => (ways.isConnected ? (ways.remove(), true) : shut()) || (mode !== MODE.NONE && (use(mode), true)),
     key: (e) => {
       const k = e.key.toLowerCase();
       if (e.ctrlKey) {
@@ -599,7 +641,9 @@ export async function pdf(box: HTMLElement, i: Seen, full: boolean): Promise<Ext
       if (k === "arrowleft") return turn(-1), true;
       if (k === "home") return (view.currentPageNumber = 1), true;
       if (k === "end") return (view.currentPageNumber = doc.numPages), true;
+      if (k === "e") return edit.click(), true;
       return false;
     },
   };
+  return extra;
 }

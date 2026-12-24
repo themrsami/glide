@@ -6,18 +6,18 @@
 .pick-side .label { font-size: 12.5px; color: var(--dim); padding: 14px 10px 4px; }
 .pick-place { display: flex; align-items: center; gap: 9px; border: 0; background: none; border-radius: 9px; padding: 6px 10px; text-align: left; min-width: 0; color: var(--ink); }
 .pick-place:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
-.pick-place.here { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.pick-place.here { background: var(--card); box-shadow: var(--up-s); font-weight: 560; }
 .pick-ic { width: 20px; height: 20px; flex: none; display: grid; place-items: center; }
 .pick-ic svg { width: 20px; height: 20px; }
 .pick-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; padding: 18px 20px; }
 .pick-main h2 { margin: 0; font-size: 17px; }
 .pick-head { display: flex; align-items: center; gap: 6px; }
 .pick-head .icon { flex: none; }
-.pick-path, .pick-find { height: 34px; border: 1px solid var(--line); border-radius: 9px; background: var(--raise); color: var(--ink); padding: 0 10px; user-select: text; min-width: 0; }
+.pick-path, .pick-find { height: 34px; border: 0; box-shadow: var(--in-s); border-radius: 10px; background: var(--bg); color: var(--ink); padding: 0 10px; user-select: text; min-width: 0; }
 .pick-path { flex: 1; }
 .pick-find { width: 150px; flex: none; }
 .pick-head .btn { flex: none; padding: 6px 12px; }
-.pick-list { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; border-radius: 12px; background: var(--raise); border: 1px solid var(--line); padding: 4px; outline: none; }
+.pick-list { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; border-radius: 12px; background: var(--bg); box-shadow: var(--in-s); border: 1px solid transparent; padding: 4px; outline: none; }
 .pick-list:focus-visible { border-color: var(--accent); }
 .pick-row { display: grid; grid-template-columns: 22px minmax(0, 1fr) 110px 80px; align-items: center; gap: 10px; padding: 5px 10px; border-radius: 8px; cursor: default; user-select: none; }
 .pick-row:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }

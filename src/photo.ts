@@ -83,13 +83,13 @@ export async function open(i: Seen): Promise<{ pic: HTMLCanvasElement; bytes: Ui
 }
 
 /** Fills `box` with the editor. `x` is the viewer's link to what it shows; `shut` goes back to the plain view. `start` opens it at the text, with what was read already. */
-export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () => void, start?: { /** Places in parts of a hundred. */ lines: Line[]; /** Urdu was looked for too. */ whole: boolean; pick?: number }) {
-  const known = await stamp(i.path);
-  const { pic: source, bytes } = await open(i);
+export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () => void, start?: { /** Places in parts of a hundred. */ lines: Line[]; /** Urdu was looked for too. */ whole: boolean; pick?: number }, /** A page of a document in place of a picture file. */ page?: { name: string; pic: HTMLCanvasElement; store: (jpeg: Uint8Array, copy: boolean) => Promise<string> }) {
+  const known = page ? 0 : await stamp(i.path);
+  const { pic: source, bytes } = page ? { pic: page.pic, bytes: null } : await open(i);
   if (!box.isConnected) return;
   const [W, H] = [source.width, source.height];
   const lamp = new Lamp();
-  const e = ext(i.name);
+  const e = page ? "jpg" : ext(i.name);
   const moving = !!bytes && ((e === "webp" && has(bytes, "ANIM", 200)) || (e === "png" && has(bytes, "acTL", 4000)));
   /** Written as what it was; other kinds become a new file beside it. */
   const same = !moving && /^(jpe?g|jfif|png|webp)$/.test(e);
@@ -168,6 +168,16 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
     const k = Math.max(0.001, Math.min((w - 2 * rim) / r.w, (h - 2 * rim) / r.h, Math.max(1, 220 / Math.max(r.w, r.h)))) * zoom;
     return { k, x: w / 2 + panX - (r.x + r.w / 2) * k, y: h / 2 + panY - (r.y + r.h / 2) * k };
   };
+  /** The whole picture, or a page as wide as the window, from its top. */
+  const home = () => {
+    [zoom, panX, panY] = [1, 0, 0];
+    if (!page || mode === "crop") return;
+    const { k } = lay();
+    zoom = clamp(Math.min(main.clientWidth - 28, 1000) / s.crop.w / k, 1, 4);
+    if (zoom > 1) panY = spare();
+  };
+  /** How far the picture goes on above and below what is seen. */
+  const spare = () => Math.max(0, (s.crop.h * lay().k) / 2 - main.clientHeight / 2 + 14);
   const toView = (p: Pt): Pt => {
     const l = lay();
     return [(p[0] - l.x) / l.k, (p[1] - l.y) / l.k];
@@ -907,6 +917,14 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
   };
   main.addEventListener("wheel", (w) => {
     w.preventDefault();
+    if (page && mode !== "crop" && !w.ctrlKey) {
+      if (w.shiftKey) panX -= w.deltaY;
+      else panY = clamp(panY - w.deltaY, -spare(), spare());
+      hover(w);
+      draw();
+      if (field) replace();
+      return;
+    }
     const p = spot(w);
     const on = toView(p);
     zoom = clamp(zoom * Math.exp(-w.deltaY / 400), 1, 24);
@@ -1023,11 +1041,13 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
   }
   function use(m: Tool) {
     finish();
+    const was = mode;
     mode = m;
     picked = 0;
     over = -1;
     aim = shift = null;
-    [zoom, panX, panY] = [1, 0, 0];
+    // On a page of a document the next tool goes on at the same place.
+    if (!page || m === "crop" || was === "crop") home();
     show();
     main.focus();
     if (m === "words") void look();
@@ -1085,13 +1105,16 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
     work("Saving");
     try {
       await new Promise((ok) => setTimeout(ok, 30)); // lets the word appear
-      const r = await saveFile(i.path, await result(), { time: known, copy: other, keep: true, ext: same ? "" : kind === "jpeg" ? "jpg" : "png" });
+      const r = page ? { name: await page.store(await result(), other), time: 0 } : await saveFile(i.path, await result(), { time: known, copy: other, keep: true, ext: same ? "" : kind === "jpeg" ? "jpg" : "png" });
       if (!r) return false;
       stored = steps[at];
       tell();
       const over = same && !other;
       toast(over ? `${r.name} saved. The old one is in the Recycle Bin` : `${r.name} made`);
-      if (over) (i.time = r.time / 1000), shut();
+      if (over) {
+        if (!page) i.time = r.time / 1000;
+        shut();
+      }
       return true;
     } catch (x) {
       toast(String(x));
@@ -1103,7 +1126,7 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
   }
   async function quit() {
     finish();
-    if (working || !(await leave(i.name, { dirty, save: () => store(false) }))) return;
+    if (working || !(await leave(page?.name ?? i.name, { dirty, save: () => store(false) }))) return;
     if (!box.isConnected) return;
     tellDirty(false);
     shut();
@@ -1142,4 +1165,5 @@ export async function editPhoto(box: HTMLElement, i: Seen, x: Extra, shut: () =>
   const first = lines?.find((l) => l.id === start?.pick);
   if (first) void change(first);
   if (start) void more();
+  if (page) use("words");
 }
