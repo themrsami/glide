@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm, pane, parent, prefs, real, save, title } from "./files";
-import { $, base, button, el, num, toast } from "./jobs";
+import { $, base, button, el, fold, num, toast } from "./jobs";
 import { when } from "./names";
 
 interface Provider { id: string; name: string; kind: string; base: string; models: string[]; hint: string }
@@ -389,7 +389,7 @@ function setup() {
     const k = KNOWN.find((x) => x[5]?.test(key.value.trim()));
     if (k && k !== now) choose(k);
   };
-  for (const i of [key, at]) i.onkeydown = (e) => e.key === "Enter" && yes.click();
+  for (const i of [key, at]) i.onkeydown = (e) => void (e.key === "Enter" && yes.click());
   form.append(key, more, why, note, yes, get);
   page.append(grid, form);
   choose(now);
@@ -531,8 +531,8 @@ function play(n: Taped) {
     if (!think) {
       flush();
       part = null;
-      think = put(el("details", "ask-think"));
-      think.append(el("summary", "", "Thoughts"), el("div"));
+      think = put(fold("ask-think", "Thoughts"));
+      think.append(el("div"));
     } else if (gap) think.lastElementChild!.textContent += "\n\n";
     gap = false;
     think.lastElementChild!.textContent += n.text;
@@ -544,10 +544,9 @@ function play(n: Taped) {
   } else if (n.type === "run") {
     flush();
     part = null;
-    const d = el("details", "ask-step live");
-    const s = el("summary", "cut", DOES[n.name]?.(n.args) ?? n.name);
+    const s = el("div", "cut", DOES[n.name]?.(n.args) ?? n.name);
     s.title = S(n.args.path ?? n.args.command);
-    d.append(s);
+    const d = fold("ask-step live", s);
     steps.set(n.tag, put(d));
     if (wait) wait.textContent = "Working";
   } else if (n.type === "ran") {
@@ -606,8 +605,8 @@ async function back(n: number, e: HTMLElement) {
 }
 const WORD: Record<string, string> = { written: "New", changed: "Changed", made: "New folder", copied: "Copied", moved: "Moved", deleted: "Deleted" };
 function change(c: Change) {
-  const d = el("details", "ask-change") as HTMLDetailsElement;
-  const s = el("summary");
+  const s = el("div");
+  const d = fold("ask-change", s);
   const what = el("b", "", WORD[c.what]);
   const rows = el("div", "ask-rows");
   if (c.path) {

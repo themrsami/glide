@@ -18,7 +18,7 @@ export function choose(head: string, body: string, options: [text: string, cls?:
     row.append(button("Cancel", "btn", () => done(null)), ...options.map(([t, c], k) => button(t, `btn ${c ?? ""}`, () => done(k))));
     box.append(el("h2", "cut", head), el("p", "", body), row);
     veil.append(box);
-    veil.onkeydown = (e) => (e.stopPropagation(), e.key === "Escape" && done(null));
+    veil.onkeydown = (e) => void (e.stopPropagation(), e.key === "Escape" && done(null));
     document.body.append(veil);
     (row.lastElementChild as HTMLElement).focus();
   });

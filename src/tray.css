@@ -1,0 +1,6 @@
+@import "./style.css";
+body { background: var(--raise); }
+nav { flex: 1; padding: 6px; display: flex; flex-direction: column; outline: 0; }
+.go { border: 0; background: none; border-radius: 8px; padding: 7px 12px; text-align: left; outline: 0; }
+.go:focus { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+hr { border: 0; border-top: 1px solid var(--line); margin: 4px 12px; }

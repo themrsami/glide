@@ -1,6 +1,6 @@
 /** Cutting and shrinking a video from inside the player. */
 import { invoke } from "@tauri-apps/api/core";
-import { button, el, toast } from "./jobs";
+import { button, choice, el, toast } from "./jobs";
 import type { Player } from "./player";
 
 const clock = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
@@ -50,9 +50,7 @@ export function trimmer(p: Player, path: string) {
     const to = button("", "pill", () => set(false));
     to.title = "End where the video is now (O)";
     const long = el("span", "time");
-    const size = el("select") as HTMLSelectElement;
-    size.setAttribute("aria-label", "Quality");
-    size.append(...[["0", "Same quality"], ["1080", "1080p"], ["720", "720p"], ["480", "480p"]].map(([x, t]) => new Option(t, x)));
+    const size = choice("Quality", [["0", "Same quality"], ["1080", "1080p"], ["720", "720p"], ["480", "480p"]]);
     const save = button("Save a copy", "pill go", async () => {
       const whole = a < 0.05 && b > v.duration - 0.05;
       if (whole && size.value === "0") return toast("Move the start or the end first, or choose a smaller quality");
@@ -68,7 +66,7 @@ export function trimmer(p: Player, path: string) {
     const x = button("Cancel", "pill", close);
     panel = el("div", "trim");
     panel.append(from, to, long, el("span", "grow"), size, save, x);
-    for (const c of panel.querySelectorAll<HTMLElement>("button, select")) c.tabIndex = -1;
+    for (const c of panel.querySelectorAll<HTMLElement>("button")) c.tabIndex = -1;
     draw = () => {
       from.textContent = `Start ${clock(a)}`;
       to.textContent = `End ${clock(b)}`;

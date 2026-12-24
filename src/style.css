@@ -152,7 +152,7 @@ main { flex: 1; overflow-y: auto; padding: 4px 18px 18px; display: flex; flex-di
 .pref legend { float: left; margin-bottom: 8px; padding: 0; }
 .choices { clear: both; }
 .choices label { display: flex; align-items: center; gap: 11px; padding: 6px 0; }
-.choices input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
+.choices label:hover { color: var(--accent); }
 .note { font-size: 13px; padding: 0 18px; }
 input[role="switch"] { appearance: none; width: 42px; height: 25px; border-radius: 13px; background: var(--bg); box-shadow: var(--in-s); flex: none; position: relative; transition: background .18s; }
 input[role="switch"]::after { content: ""; position: absolute; inset: 3px auto 3px 3px; width: 19px; border-radius: 50%; background: light-dark(#ffffff, #a9b8b6); box-shadow: 1px 1px 3px rgb(0 0 0 / .3); transition: translate .18s cubic-bezier(.3, .9, .4, 1); }
@@ -167,12 +167,12 @@ input[role="switch"]:checked::after { translate: 17px; background: var(--on-acce
 .btn.danger { background: var(--brick); border-color: var(--brick); color: var(--on-accent); }
 
 /* Room taken by earlier versions */
-.held { display: grid; gap: 10px; margin-top: 8px; flex: 1 0 100%; min-width: 0; }
+.held { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-top: 8px; flex: 1 0 100%; min-width: 0; }
 .held-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; }
 .held .seg button { padding: 4px 9px; font-size: 13px; }
 .held .btn { padding: 5px 12px; font-size: 13px; }
 .held .dim { margin: 0; }
-.held summary { cursor: pointer; width: fit-content; }
-.held-file { display: flex; align-items: center; gap: 10px; padding: 4px; font-size: 13px; }
-.held-file .cut { flex: 1; min-width: 0; }
-.held-file .dim { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.held .fold-head { width: fit-content; font-weight: 560; color: var(--accent); padding: 2px 0; }
+.held-file { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 6px 4px; font-size: 13px; }
+.held-where { display: flex; gap: 5px; white-space: nowrap; }
+.held-much { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }

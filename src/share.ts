@@ -75,7 +75,7 @@ function open(o: Opened) {
   row.append(el("p", "push", `Files from the phone go to ${base(o.folder)}`), button("Stop sharing", "btn", stop), button("Hide", "btn primary", hide));
   box.append(el("h2", "", o.items ? "Share with a phone" : "Receive from a phone"), mid, row);
   veil.append(box);
-  veil.onkeydown = (e) => (e.stopPropagation(), e.key === "Escape" && hide());
+  veil.onkeydown = (e) => void (e.stopPropagation(), e.key === "Escape" && hide());
   document.body.append(veil);
   chip?.remove();
   chip = null;

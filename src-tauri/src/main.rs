@@ -28,6 +28,7 @@ mod thumbs;
 mod ssh;
 mod term;
 mod tools;
+mod tray;
 mod unfinished;
 
 use glide_engine::{index::Index, Job, Op, Options, Policy, State};
@@ -36,7 +37,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
@@ -606,9 +606,8 @@ fn main() {
                 res.respond(r.unwrap());
             }));
         })
-        .plugin(tauri_plugin_dialog::init())
         .manage(App::default())
-        .invoke_handler(tauri::generate_handler![grow::growth, clip_seq, clip_plain, ssh::ssh_answer, ssh::ssh_hosts, ssh::ssh_list, ssh::ssh_make, ssh::ssh_rename, ssh::ssh_clash, ssh::ssh_get, ssh::ssh_take, ssh::ssh_edited, ssh::ssh_save, ssh::ssh_put, ssh::ssh_delete, git::git_state, git::stat, git::git_diff, git::build_folders, term::term_shells, term::term_open, term::term_write, term::term_size, term::term_close, photos::similar, photos::photo_words, photos::photo_state, history::versions, history::version_look, history::version_back, history::lost, history::history_state, unfinished::unfinished, unfinished::unfinished_end, load, start, act, failures, clear, reveal, save_settings, hide, take_sent, clip::clips, clip::clip_text, clip::clip_picture, clip::clip_pin, clip::clip_edit, clip::clip_forget, clip::clip_pause, clip::clip_show, catch::bar_go, ai::ai_state, ai::ai_refresh, ai::ai_connect, ai::ai_forget, ai::ai_choose, ai::ai_send, ai::ai_answer, ai::ai_stop, ai::ai_end, history::version_drop, history::version_text, history::history_clear, history::history_files, ai::ai_undo, ai::ai_keep, ai::ai_chats, ai::ai_open, ai::ai_drop, clip::clip_use, clip::clip_target, clip_read, clip_write,
+        .invoke_handler(tauri::generate_handler![grow::growth, clip_seq, clip_plain, ssh::ssh_answer, ssh::ssh_hosts, ssh::ssh_list, ssh::ssh_make, ssh::ssh_rename, ssh::ssh_clash, ssh::ssh_get, ssh::ssh_take, ssh::ssh_edited, ssh::ssh_save, ssh::ssh_put, ssh::ssh_delete, git::git_state, git::stat, git::git_diff, git::build_folders, term::term_shells, term::term_open, term::term_write, term::term_size, term::term_close, photos::similar, photos::photo_words, photos::photo_state, history::versions, history::version_look, history::version_back, history::lost, history::history_state, unfinished::unfinished, unfinished::unfinished_end, load, start, act, failures, clear, reveal, save_settings, hide, take_sent, clip::clips, clip::clip_text, clip::clip_picture, clip::clip_pin, clip::clip_edit, clip::clip_forget, clip::clip_pause, clip::clip_show, catch::bar_go, ai::ai_state, ai::ai_refresh, ai::ai_connect, ai::ai_forget, ai::ai_choose, ai::ai_send, ai::ai_answer, ai::ai_stop, ai::ai_end, history::version_drop, history::version_text, history::history_clear, history::history_files, ai::ai_undo, ai::ai_keep, ai::ai_chats, ai::ai_open, ai::ai_drop, clip::clip_use, clip::clip_target, tray::tray_pick, clip_read, clip_write,
             files::files_ready, files::window_new, files::view_open, files::view_take, files::take_open, files::take_reveal, share::share_start, share::share_open, share::share_state, share::share_stop, files::show_copier, files::list, files::places, files::search, files::folder_sizes, files::peek,
             files::watch, files::create, files::rename, files::delete, files::undo, files::bin_list, files::bin_restore, files::bin_empty,
             files::bin_delete, files::open_path, files::terminal, files::properties, files::menu_open, files::menu_sub, files::menu_run, files::menu_close, files::make_shortcut, files::elevated,
@@ -623,6 +622,9 @@ fn main() {
             if matches!(e, WindowEvent::Destroyed) {
                 term::leave(w.label());
             }
+            if matches!(e, WindowEvent::Focused(false)) && w.label() == "tray" {
+                let _ = w.hide();
+            }
             if let WindowEvent::CloseRequested { api, .. } = e {
                 let app = w.app_handle();
                 let st = app.state::<App>();
@@ -631,7 +633,7 @@ fn main() {
                     let _ = app.emit_to("viewer", "leave", ());
                     return;
                 }
-                if w.label() == "clips" {
+                if matches!(w.label(), "clips" | "tray") {
                     api.prevent_close();
                     let _ = w.hide();
                     return;
@@ -715,25 +717,14 @@ fn main() {
                 ix.sync_drives();
             });
 
-            let open = MenuItem::with_id(app, "open", "Open Glide", true, None::<&str>)?;
-            let board = MenuItem::with_id(app, "clips", "Clipboard", true, None::<&str>)?;
-            let copier = MenuItem::with_id(app, "copier", "Copier and settings", true, None::<&str>)?;
-            let exit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .tooltip("Glide")
-                .menu(&Menu::with_items(app, &[&open, &board, &copier, &exit])?)
-                .show_menu_on_left_click(false)
-                .on_menu_event(|app, e| match e.id().as_ref() {
-                    "open" => files::open_window(app, None),
-                    "copier" => show(app, false),
-                    "clips" => clip::show(app),
-                    _ => quit(app),
-                })
-                .on_tray_icon_event(|t, e| {
-                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
-                        files::open_window(t.app_handle(), None);
-                    }
+                .on_tray_icon_event(|t, e| match e {
+                    TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => files::open_window(t.app_handle(), None),
+                    TrayIconEvent::Click { button: MouseButton::Right, button_state: MouseButtonState::Up, .. } => tray::show(t.app_handle()),
+                    _ => {}
                 })
                 .build(app)?;
 

@@ -3,11 +3,12 @@ const asked = new URLSearchParams(location.search);
 let onStep = () => {};
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const pretend = {
-  info: async () => ({ removes: asked.has("remove"), version: "0.16.0", old: asked.get("old"), dir: "C:\\Users\\You\\AppData\\Local\\Glide", standard: true, size: 27e6 }),
+  info: async () => ({ removes: asked.has("remove"), version: "0.16.1", old: asked.get("old"), dir: "C:\\Users\\You\\AppData\\Local\\Glide", standard: true, size: 27e6 }),
+  folders: async () => ["Documents", "Games", "Pictures", "Programs", "Projects", "Tools", "Videos", "Work"].map((n) => [n, `D:\\${n}`]),
   run: async () => { for (let i = 1; i <= 20; i++) await wait(70), onStep({ text: "Copying files", part: i / 20 }); },
 };
 const T = window.__TAURI__;
-const invoke = T ? T.core.invoke : (c) => (c === "info" ? pretend.info() : pretend.run());
+const invoke = T ? T.core.invoke : (c) => (pretend[c] ?? pretend.run)();
 T?.event.listen("step", (e) => onStep(e.payload));
 const win = T?.window.getCurrentWindow();
 
@@ -20,6 +21,7 @@ const main = document.querySelector("main");
 const show = (...parts) => main.replaceChildren(h("div", { className: "page" }, ...parts));
 const top = h("nav", {}, h("button", { className: "min", ariaLabel: "Minimize", onclick: () => win?.minimize() }), h("button", { className: "close", ariaLabel: "Close", onclick: () => busy || win?.close() }));
 document.body.append(top);
+addEventListener("contextmenu", (e) => e.preventDefault());
 let busy = false;
 
 const i = await invoke("info");
@@ -53,18 +55,41 @@ async function work(head, run, after) {
   document.body.classList.remove("busy");
 }
 
+/** Glide's own page for choosing a folder. */
+function choose(from, done) {
+  const up = h("button", { onclick: () => go(above(dir)) }, "Up"), at = h("span", { className: "path" }), list = h("div", { className: "folders" });
+  const use = h("button", { className: "main", onclick: () => done(dir) }, "Choose");
+  let dir = null;
+  // Above a drive comes the list of drives.
+  const above = (d) => {
+    const p = d.replace(/[\\/]+$/, "").replace(/[\\/]?[^\\/]*$/, "");
+    return !p || /^\\+$/.test(p) ? null : /^[a-z]:$/i.test(p) ? `${p}\\` : p;
+  };
+  const go = async (d) => {
+    const all = await invoke("folders", { dir: d }).catch(() => []);
+    dir = d;
+    at.textContent = d ?? "This PC";
+    up.disabled = use.disabled = !d;
+    list.replaceChildren(...all.map(([name, path]) => h("button", { onclick: () => go(path) }, name)));
+    if (!all.length) list.append(h("small", {}, "No folders in here. You can still choose this one."));
+    list.scrollTop = 0;
+  };
+  show(h("h1", {}, "Where should Glide go?"), h("div", { className: "where" }, at, up), list, h("footer", {}, h("button", { onclick: () => done(null) }, "Back"), use));
+  go(from);
+}
 function install() {
   let dir = i.dir;
-  const path = h("span", { className: "path", title: dir }, dir);
-  const pick = h("button", { onclick: async () => {
-    const d = await T?.dialog.open({ directory: true, defaultPath: dir });
-    if (d) path.textContent = path.title = dir = /[\\/]glide[\\/]?$/i.test(d) ? d : `${d.replace(/[\\/]$/, "")}\\Glide`;
-  } }, "Change");
+  const path = h("span", { className: "path" }, dir);
+  const pick = h("button", { onclick: () => choose(dir.replace(/[\\/][^\\/]*[\\/]?$/, "").replace(/^[a-z]:$/i, "$&\\"), (d) => {
+    if (d) path.textContent = dir = /[\\/]glide[\\/]?$/i.test(d) ? d : `${d.replace(/[\\/]$/, "")}\\Glide`;
+    home();
+  }) }, "Change");
   const [a, standard] = toggle("Open folders in Glide", "From the taskbar, Win+E and other programs", i.standard);
   const [b, desktop] = toggle("Desktop shortcut", "The Start menu gets one either way", !i.old);
   const go = () => work(i.old ? "Updating Glide" : "Installing Glide", () => invoke("install", { dir, desktop: desktop.checked, standard: standard.checked }), () =>
     show(h("i", { className: "tick" }), h("h1", {}, "Glide is ready"), h("p", {}, "Press Ctrl+K in Glide to find every action."), h("footer", {}, h("button", { onclick: () => win?.close() }, "Close"), h("button", { className: "main", onclick: () => invoke("launch", { dir }) }, "Open Glide"))));
-  show(h("h1", {}, i.old ? "Update Glide" : "A faster home for your files"), h("p", {}, i.old ? `Version ${i.old} is installed. Your settings and tabs stay.` : "No administrator rights needed. It takes a few seconds."), a, b, h("div", { className: "where" }, path, pick), h("footer", {}, h("small", {}, `${Math.round(i.size / 1e6)} MB, free and open source`), h("button", { className: "main", onclick: go }, i.old ? "Update" : "Install")));
+  const home = () => show(h("h1", {}, i.old ? "Update Glide" : "A faster home for your files"), h("p", {}, i.old ? `Version ${i.old} is installed. Your settings and tabs stay.` : "No administrator rights needed. It takes a few seconds."), a, b, h("div", { className: "where" }, path, pick), h("footer", {}, h("small", {}, `${Math.round(i.size / 1e6)} MB, free and open source`), h("button", { className: "main", onclick: go }, i.old ? "Update" : "Install")));
+  home();
 }
 function remove() {
   const [a, data] = toggle("Delete my Glide data too", "Settings, tags, clipboard history and the earlier versions of files that Glide kept", false);

@@ -26,6 +26,7 @@ export interface Job {
 }
 export interface Update { jobs: Job[]; autoShown: boolean }
 export interface Settings { isDefault: boolean; openFolders: boolean; taskbar?: boolean | null; policy: string; verify?: boolean; autoClose: boolean; theme: string; accent: string; viewer: boolean; clipboard?: boolean; winV?: boolean; photoWords?: boolean; history?: boolean; historyIn?: string[] | null; historyRoom?: number; dock?: boolean }
+export { choice, fold } from "./own";
 /** Applies theme and accent. Remembered, so the next start has no flash. */
 export function useLook(s: Pick<Settings, "theme" | "accent">) {
   const d = document.documentElement;

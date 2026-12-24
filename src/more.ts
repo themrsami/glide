@@ -2,7 +2,7 @@
  *  tags, the shelf, sorting rules, PDF, video and text from pictures. */
 import { invoke } from "@tauri-apps/api/core";
 import { pick as choose } from "./picker";
-import { $, base, button, call, el, items as nItems, num, size, span, toast } from "./jobs";
+import { $, base, button, call, choice, el, items as nItems, num, size, span, toast } from "./jobs";
 import { lockedFile, passwordForm } from "./lock";
 import { ext, isFilm } from "./view";
 import { ask, confirm, dialog, found, join, menu, newTab, pane, parent, picture, prefs, real, save, title, transfer, undo, type Entry, type Item, type Pane, gone } from "./files";
@@ -127,7 +127,7 @@ const newPassword = (head: string, body: string, yes: string) =>
       if (a.value !== b.value) return (note.textContent = "The two passwords are not the same"), note.classList.add("bad"), b.select();
       done(a.value);
     });
-    b.onkeydown = a.onkeydown = (e) => e.key === "Enter" && (e.target === a && !b.value ? b.focus() : ok.click());
+    b.onkeydown = a.onkeydown = (e) => void (e.key === "Enter" && (e.target === a && !b.value ? b.focus() : ok.click()));
     const row = el("div", "row");
     row.append(button("Cancel", "btn", () => done(null)), ok);
     box.append(el("h2", "cut", head), el("p", "", body), l1, l2, note, row);
@@ -538,8 +538,7 @@ export const isPdf = (i: Item) => !i.dir && ext(i.name) === "pdf";
 
 const select = (label: string, options: [string, string][]) => {
   const l = el("label", "", label);
-  const s = el("select") as HTMLSelectElement;
-  s.append(...options.map(([v, t]) => new Option(t, v)));
+  const s = choice(label, options);
   l.append(s);
   return [l, s] as const;
 };
@@ -595,7 +594,7 @@ export async function splitPdf(i: Item) {
     const f = el("input") as HTMLInputElement;
     f.placeholder = `For example 1-3, 5 or ${n}`;
     f.spellcheck = false;
-    f.onkeydown = (e) => e.key === "Enter" && f.value.trim() && done(f.value);
+    f.onkeydown = (e) => void (e.key === "Enter" && f.value.trim() && done(f.value));
     l.append(f);
     const row = el("div", "row");
     row.append(button("Cancel", "btn", () => done(null)), button("Every page on its own", "btn", () => done(" ")), button("Take out pages", "btn primary", () => f.value.trim() && done(f.value)));
@@ -638,10 +637,7 @@ export async function rules(folder: string) {
       rows.replaceChildren(
         ...list.map((r, k) => {
           const d = el("div", "rule");
-          const s = el("select") as HTMLSelectElement;
-          s.append(...KINDS.map(([v, t]) => new Option(t, v)));
-          s.value = r.kind;
-          s.setAttribute("aria-label", "Kind of file");
+          const s = choice("Kind of file", KINDS, r.kind);
           s.onchange = () => ((r.kind = s.value), check());
           const n = el("input") as HTMLInputElement;
           n.value = r.name;

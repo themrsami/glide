@@ -80,7 +80,7 @@ export function signature() {
     const wipe = button("Start over", "btn push", clear);
     row.append(wipe, button("Cancel", "btn", () => done(null)), use);
     box.append(el("h2", "", "Your signature"), list, el("p", "", "Draw it here with the mouse, a pen or a finger."), pad, label, row);
-    veil.onkeydown = (e) => (e.stopPropagation(), e.key === "Escape" && done(null));
+    veil.onkeydown = (e) => void (e.stopPropagation(), e.key === "Escape" && done(null));
     veil.append(box);
     document.body.append(veil);
     clear();

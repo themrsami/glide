@@ -39,20 +39,18 @@
 .ask-note { color: var(--dim); font-size: 12.5px; }
 .ask-bad { color: var(--brick); overflow-wrap: anywhere; }
 
-#ask details > summary { list-style: none; cursor: pointer; }
-#ask details > summary::-webkit-details-marker { display: none; }
 .ask-step, .ask-think { font-size: 13px; color: var(--dim); }
-.ask-step > summary:hover, .ask-think > summary:hover { color: var(--ink); }
-.ask-step.bad > summary { color: var(--clay); }
-.ask-step pre, .ask-think > div, .ask-q pre { font: 12.5px/1.5 "Cascadia Mono", Consolas, monospace; background: var(--bg); box-shadow: var(--in-s); border-radius: 10px; padding: 9px 12px; margin-top: 6px; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
-.ask-think > div { font-family: inherit; font-size: 13px; color: var(--dim); }
+.ask-step > .fold-head:hover, .ask-think > .fold-head:hover { color: var(--ink); }
+.ask-step.bad > .fold-head { color: var(--clay); }
+.ask-step pre, .ask-think > .fold-head + div, .ask-q pre { font: 12.5px/1.5 "Cascadia Mono", Consolas, monospace; background: var(--bg); box-shadow: var(--in-s); border-radius: 10px; padding: 9px 12px; margin-top: 6px; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
+.ask-think > .fold-head + div { font-family: inherit; font-size: 13px; color: var(--dim); }
 
 .ask-change { background: var(--card); box-shadow: var(--up-s); border-radius: 12px; overflow: hidden; }
-.ask-change > summary { display: flex; align-items: center; gap: 8px; padding: 8px 12px; min-width: 0; }
-.ask-change > summary b { font-weight: 600; white-space: nowrap; }
+.ask-change > .fold-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; min-width: 0; }
+.ask-change > .fold-head b { font-weight: 600; white-space: nowrap; }
 .ask-change .num { font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 12.5px; }
 .ask-change.undone { opacity: .6; }
-.ask-change.undone > summary .cut { text-decoration: line-through; }
+.ask-change.undone > .fold-head .cut { text-decoration: line-through; }
 .ask-rows { padding: 0 12px 10px; font-size: 13px; max-height: 260px; overflow-y: auto; overflow-wrap: anywhere; display: grid; gap: 3px; }
 .ask-diff { font: 12.5px/1.55 "Cascadia Mono", Consolas, monospace; max-height: 300px; overflow: auto; padding-bottom: 6px; }
 .ask-diff > div { padding: 0 12px; white-space: pre; width: max-content; min-width: 100%; }
@@ -91,7 +89,7 @@
 .ask-form .bad { color: var(--brick); font-size: 13px; }
 .ask-form .bad:empty { display: none; }
 .ask-form [hidden] { display: none; }
-.ask-think > div { white-space: pre-wrap; }
+.ask-think > .fold-head + div { white-space: pre-wrap; }
 .ask-form > .link { justify-self: center; }
 .ask-best { margin-left: 8px; font-size: 11.5px; color: var(--dim); font-weight: 500; }
 .ask-pick > .dim { font-size: 12px; margin: 6px 10px 0; }

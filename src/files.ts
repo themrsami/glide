@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Field } from "./field";
-import { $, base, button, call, Card, DONE, el, failureList, files as nFiles, isLive, items as nItems, num, size, span, syncCards, toast, toFolder, unfinished, useLook, type Failure, type Job, type Settings, type Update } from "./jobs";
+import { $, base, button, call, Card, choice, DONE, el, failureList, files as nFiles, isLive, items as nItems, num, size, span, syncCards, toast, toFolder, unfinished, useLook, type Failure, type Job, type Settings, type Update } from "./jobs";
 import { ARCHIVE, bucket, ext, IMAGE, isMedia, opensHere, PHOTO, render, release, thumb, isFilm, stillHere, tool } from "./view";
 import { fileIcon, folderIcon } from "./icons";
 import { lockedFile } from "./lock";
@@ -1542,7 +1542,7 @@ export function dialog<T>(build: (box: HTMLElement, done: (v: T | null) => void)
       ok(v);
     };
     veil.append(box);
-    veil.onpointerdown = (e) => e.target === veil && done(null);
+    veil.addEventListener("pointerdown", (e) => e.target === veil && done(null));
     veil.onkeydown = (e) => {
       e.stopPropagation();
       if (e.key === "Escape") done(null);
@@ -1745,7 +1745,7 @@ export function ask(head: string, label: string, v: string, yes: string) {
     const i = el("input") as HTMLInputElement;
     i.value = v;
     i.spellcheck = false;
-    i.onkeydown = (e) => e.key === "Enter" && i.value.trim() && done(i.value.trim());
+    i.onkeydown = (e) => void (e.key === "Enter" && i.value.trim() && done(i.value.trim()));
     l.append(i);
     const row = el("div", "row");
     row.append(button("Cancel", "btn", () => done(null)), button(yes, "btn primary", () => i.value.trim() && done(i.value.trim())));
@@ -1761,15 +1761,14 @@ async function intoFolder(paths: string[]) {
 }
 function convert(photos: Item[]) {
   dialog<[string, number]>((box, done) => {
-    const choice = (label: string, options: [string, string][]) => {
+    const ask = (label: string, options: [string, string][]) => {
       const l = el("label", "", label);
-      const s = el("select") as HTMLSelectElement;
-      s.append(...options.map(([v, t]) => new Option(t, v)));
+      const s = choice(label, options);
       l.append(s);
       return [l, s] as const;
     };
-    const [a, side] = choice("Longest side", [["0", "Keep the size"], ["3840", "3840 pixels (4K)"], ["2560", "2560 pixels (2K)"], ["1920", "1920 pixels"], ["1280", "1280 pixels"], ["800", "800 pixels"]]);
-    const [b, format] = choice("Format", [["jpg", "JPEG, small files"], ["png", "PNG, no quality loss"]]);
+    const [a, side] = ask("Longest side", [["0", "Keep the size"], ["3840", "3840 pixels (4K)"], ["2560", "2560 pixels (2K)"], ["1920", "1920 pixels"], ["1280", "1280 pixels"], ["800", "800 pixels"]]);
+    const [b, format] = ask("Format", [["jpg", "JPEG, small files"], ["png", "PNG, no quality loss"]]);
     side.value = "1920";
     const ok = button("Make copies", "btn primary", () => done([format.value, Number(side.value)]));
     const row = el("div", "row");

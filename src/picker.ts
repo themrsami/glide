@@ -202,7 +202,7 @@ export function pick(o: PickOptions = {}): Promise<string | string[] | null> {
     }
     find.oninput = () => ((cur = shown.length ? 0 : -1), draw());
     addEventListener("keydown", keys, true);
-    veil.onpointerdown = (e) => e.target === veil && close(null);
+    veil.onpointerdown = (e) => void (e.target === veil && close(null));
 
     invoke<[Place[], Drive[]]>("places").then(([places, drives]) => {
       const add = (name: string, p: string, glyph: string) => {

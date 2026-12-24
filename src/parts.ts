@@ -389,7 +389,7 @@ export async function removeMarks(i: Seen) {
     const row = el("div", "row");
     row.append(el("p", "push", "Tick what should go. The page shows how it will look."), button("Cancel", "btn", () => done(false)), copy, keep);
     box.append(mid, row);
-    veil.onkeydown = (e) => (e.stopPropagation(), e.key === "Escape" && done(false));
+    veil.onkeydown = (e) => void (e.stopPropagation(), e.key === "Escape" && done(false));
     keep.focus();
     draw();
   });
@@ -410,10 +410,10 @@ export function askText(head: string, label: string, go: string) {
     const no = button("Cancel", "btn", () => done(null));
     no.type = "button";
     row.append(no, yes);
-    box.onsubmit = (e) => (e.preventDefault(), f.value.trim() && done(f.value.trim()));
+    box.onsubmit = (e) => void (e.preventDefault(), f.value.trim() && done(f.value.trim()));
     box.append(el("h2", "cut", head), f, row);
     veil.append(box);
-    veil.onkeydown = (e) => (e.stopPropagation(), e.key === "Escape" && done(null));
+    veil.onkeydown = (e) => void (e.stopPropagation(), e.key === "Escape" && done(null));
     document.body.append(veil);
     f.focus();
   });

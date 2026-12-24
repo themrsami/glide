@@ -32,5 +32,5 @@ export default defineConfig({
   clearScreen: false,
   plugins: [pdf, ocr],
   server: { port: 1427, strictPort: true, watch: { ignored: ["**/src-tauri/**", "**/engine/**", "**/target/**"] } },
-  build: { cssTarget: "chrome130", target: "edge120", rollupOptions: { input: ["index.html", "files.html", "viewer.html", "clips.html", "bar.html"] } },
+  build: { cssTarget: "chrome130", target: "edge120", rollupOptions: { input: ["index.html", "files.html", "viewer.html", "clips.html", "bar.html", "tray.html"] } },
 });

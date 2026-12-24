@@ -65,7 +65,7 @@ export function connect() {
     const to = () => address(i.value) ?? (/^[\w.-]+(:\d+)?$/.test(i.value.trim()) ? at(i.value.trim(), "") : null);
     const go = () => to() && done(to());
     i.oninput = () => (ok.disabled = !to());
-    i.onkeydown = (e) => e.key === "Enter" && go();
+    i.onkeydown = (e) => void (e.key === "Enter" && go());
     ok.disabled = true;
     const row = el("div", "row");
     row.append(button("Cancel", "btn", () => done(null)), ok);
@@ -102,7 +102,7 @@ getCurrentWindow().listen<Question>("ssh-ask", async ({ payload: q }) => {
     i.type = q.kind === "password" ? "password" : "text";
     i.autocomplete = "off";
     const ok = button("Connect", "btn primary", () => done(i.value));
-    i.onkeydown = (e) => e.key === "Enter" && done(i.value);
+    i.onkeydown = (e) => void (e.key === "Enter" && done(i.value));
     row.append(no, ok);
     const key = /passphrase for key '?(.+?)'?:/i.exec(q.text)?.[1];
     box.append(el("h2", "cut", key ? `Password of the key ${base(key)}` : q.kind === "password" ? `Password for ${q.host}` : q.host));

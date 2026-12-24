@@ -415,10 +415,10 @@ mark { background: color-mix(in srgb, var(--clay) 32%, transparent); color: var(
 .dialog.wide { width: min(720px, 92vw); }
 .pickrow { display: flex; gap: 8px; min-width: 0; }
 .pickrow input { flex: 1; min-width: 0; }
-.rules { display: grid; gap: 8px; max-height: 44vh; overflow-y: auto; }
+.rules { display: grid; gap: 8px; max-height: 44vh; overflow-y: auto; margin: -6px; padding: 6px; }
 .rule { display: grid; grid-template-columns: 128px 1fr 1.7fr 34px; gap: 8px; align-items: center; }
 .dialog label.check { display: flex; align-items: center; gap: 9px; color: var(--ink); font-size: 14px; }
-.dialog label.check input { width: 17px; height: 17px; accent-color: var(--accent); }
+.dialog label.check { cursor: default; }
 .orders { max-height: 40vh; overflow-y: auto; }
 .order { display: flex; align-items: center; gap: 8px; padding: 1px 0; font-variant-numeric: tabular-nums; }
 .dialog .hit { flex: none; }
@@ -428,7 +428,7 @@ mark { background: color-mix(in srgb, var(--clay) 32%, transparent); color: var(
 .trim .pill { background: #ffffff16; padding: 6px 12px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .trim .pill:hover { background: #ffffff28; }
 .trim .pill.go { background: var(--accent); color: #101718; }
-.trim select { height: 32px; border: 0; border-radius: 10px; background: #263133; color: inherit; font: inherit; font-size: 13px; padding: 0 9px; color-scheme: dark; }
+.trim .pick { height: 32px; background: #ffffff16; box-shadow: none; color: inherit; font-size: 13px; }
 .rail .part { position: absolute; top: 3px; height: 12px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 34%, transparent); pointer-events: none; }
 .rail .edge { position: absolute; top: -2px; width: 10px; height: 22px; margin-left: -5px; border-radius: 4px; background: var(--accent); cursor: ew-resize; z-index: 2; }
 
@@ -470,7 +470,7 @@ input::-ms-reveal { display: none; }
 .pdf-options { gap: 8px; padding: 7px 14px; background: var(--card); border-bottom: 1px solid var(--line); font-size: 13px; min-height: 42px; }
 .pdf-options[hidden], .pdf-side[hidden], .pdf-find[hidden], .pdf-thumbs[hidden], .pdf-tree[hidden] { display: none; }
 .pdf-options label { display: flex; align-items: center; gap: 8px; margin: 0 8px; }
-.pdf-options input { width: 110px; accent-color: var(--accent); }
+.pdf-options input[type="range"] { width: 110px; }
 .pdf-options .btn { padding: 4px 12px; }
 .swatch { width: 24px; height: 24px; border-radius: 8px; border: 1px solid rgb(0 0 0 / .18); padding: 0; }
 .swatch.on { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -579,7 +579,7 @@ body:has(.pdf-scan:not([hidden])) #toast { bottom: 84px; }
 .ph-rows { display: grid; gap: 13px; }
 .photo-edit .ph-slide { display: grid; grid-template-columns: 1fr auto; gap: 1px 8px; font-size: 13px; }
 .ph-slide output { font-variant-numeric: tabular-nums; }
-.photo-edit .ph-slide input { grid-column: 1 / -1; width: 100%; margin: 0; height: 18px; accent-color: var(--accent); }
+.photo-edit .ph-slide input { grid-column: 1 / -1; width: 100%; margin: 0; }
 
 /* Text and code */
 .stagebox.codebox { background: var(--card); border: 1px solid var(--line); }
@@ -642,7 +642,7 @@ body:has(.pdf-scan:not([hidden])) #toast { bottom: 84px; }
 .part-list { overflow-y: auto; display: grid; align-content: start; gap: 4px; }
 .dialog .part-found { color: var(--ink); font-size: 14px; display: flex; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 11px; }
 .part-found:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
-.dialog .part-found input { padding: 0; accent-color: var(--accent); width: 17px; height: 17px; margin: 0; flex: none; }
+.dialog .part-found input { margin: 0; }
 .part-found > span { display: grid; min-width: 0; }
 .part-found .dim { font-size: 13px; }
 

@@ -95,6 +95,20 @@ fn launch(app: AppHandle, dir: PathBuf) -> Res<()> {
     Ok(())
 }
 
+/// The folders inside one, or the drives. For choosing where Glide goes.
+#[tauri::command(async)]
+fn folders(dir: Option<std::path::PathBuf>) -> Vec<(String, std::path::PathBuf)> {
+    use std::os::windows::fs::MetadataExt;
+    let Some(dir) = dir else {
+        return ('A'..='Z').map(|c| format!("{c}:\\")).filter(|d| Path::new(d).is_dir()).map(|d| (d.clone(), d.into())).collect();
+    };
+    let Ok(all) = std::fs::read_dir(dir) else { return Vec::new() };
+    // Hidden and system folders stay out.
+    let mut l: Vec<_> = all.flatten().filter(|e| e.metadata().is_ok_and(|m| m.is_dir() && m.file_attributes() & 6 == 0)).map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).collect();
+    l.sort_by_key(|(n, _)| n.to_lowercase());
+    l
+}
+
 /// A running program can't delete itself, so a copy in the temporary folder does it.
 fn move_away(silent: bool) -> std::io::Result<()> {
     let me = std::env::current_exe()?;
@@ -127,8 +141,7 @@ fn main() {
         return;
     }
     let r = tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![info, install, uninstall, launch])
+        .invoke_handler(tauri::generate_handler![info, folders, install, uninstall, launch])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "setup", WebviewUrl::App("index.html".into()))
                 .title(if REMOVES { "Remove Glide" } else { "Glide Setup" })

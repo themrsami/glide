@@ -4,7 +4,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { pick as open } from "./picker";
 import { Field } from "./field";
-import { $, base, button, call, Card, DONE, el, failureList, files, isLive, items, num, size, span, syncCards, toast, toFolder, useLook, type Failure, type Job, type Settings, type Update } from "./jobs";
+import { $, base, button, call, Card, DONE, el, failureList, files, fold, isLive, items, num, size, span, syncCards, toast, toFolder, useLook, type Failure, type Job, type Settings, type Update } from "./jobs";
 
 const cards = new Map<number, Card>();
 const expanded = new Set<number>();
@@ -278,20 +278,24 @@ async function heldFiles(host: HTMLElement, s: Settings, files: number, bytes: n
     });
     sum.append(b);
   }
-  const d = document.createElement("details");
-  d.open = heldOpen;
-  d.ontoggle = () => ((heldOpen = d.open), layout());
-  d.append(el("summary", "link", "Files with earlier versions"));
+  const d = fold("held-list", "Files with earlier versions", heldOpen, (v) => ((heldOpen = v), layout()));
   for (const h of l.slice(0, 60)) {
     const r = el("div", "held-file");
-    const n = el("span", "cut", base(h.path));
+    const n = el("div", "held-name");
+    const where = el("div", "held-where dim");
+    // The nearest two folders tell files with the same name apart.
+    const way = h.path.split("\\").slice(0, -1);
+    where.append(...(h.gone ? [el("span", "", "Gone from")] : []), el("span", "cut", way.slice(-2).join("\\")));
+    n.append(el("div", "cut", base(h.path)), where);
     n.title = h.path;
+    const much = el("div", "held-much dim num");
+    much.append(el("div", "", `${num.format(h.count)} ${h.count === 1 ? "version" : "versions"}`), el("div", "", size(h.size)));
     const x = button("Delete", "link", async () => {
       if (!x.dataset.sure) return void ((x.dataset.sure = "1"), (x.textContent = "Sure?"));
       await call("version_drop", { path: h.path, ids: null });
       drawDetails();
     });
-    r.append(n, el("span", "dim", `${num.format(h.count)} ${h.count === 1 ? "version" : "versions"}, ${size(h.size)}${h.gone ? ", file is gone" : ""}`), x);
+    r.append(n, much, x);
     d.append(r);
   }
   if (l.length > 60) d.append(el("p", "dim", `and ${num.format(l.length - 60)} smaller ones`));
