@@ -30,6 +30,13 @@ static SWALLOWED: AtomicU32 = AtomicU32::new(0);
 static TAKE_FILES: AtomicBool = AtomicBool::new(false);
 static TAKE_WIN_E: AtomicBool = AtomicBool::new(false);
 static TAKE_WIN_V: AtomicBool = AtomicBool::new(false);
+static TAKE_SPACE: AtomicBool = AtomicBool::new(false);
+/// Space was taken from Explorer and is still down.
+static SPACE_DOWN: AtomicBool = AtomicBool::new(false);
+/// When Space was last heard of, in case its release was missed.
+static SPACE_AT: AtomicU32 = AtomicU32::new(0);
+/// When a letter or digit was last typed. A space right after it belongs to a name.
+static TYPED: AtomicU32 = AtomicU32::new(0);
 static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
 type Press = (isize, u16, bool);
 static TX: OnceLock<Mutex<Sender<Press>>> = OnceLock::new();
@@ -45,6 +52,8 @@ pub enum Ask {
     /// Selected items, and whether to skip the Recycle Bin.
     Delete(Vec<PathBuf>, bool),
     Window,
+    /// Space on selected files.
+    Look(Vec<PathBuf>),
     /// Win+V.
     Clips,
 }
@@ -63,6 +72,13 @@ pub fn serve(on: impl Fn(Ask) + Send + 'static) {
             }
             if key == VK_V.0 && hwnd == 0 {
                 on(Ask::Clips);
+                continue;
+            }
+            if key == VK_SPACE.0 {
+                match selection(top) {
+                    Some(s) => on(Ask::Look(s)),
+                    None => replay(VK_SPACE, false),
+                }
                 continue;
             }
             // Explorer can be too busy to answer at first. Giving up then would
@@ -90,11 +106,15 @@ pub fn serve(on: impl Fn(Ask) + Send + 'static) {
 }
 
 /// `files` takes Ctrl+V and Delete in Explorer; `win_e` and `win_v` take those keys.
-pub fn set_hook(files: bool, win_e: bool, win_v: bool) {
+pub fn set_hook(files: bool, win_e: bool, win_v: bool, space: bool) {
+    TAKE_SPACE.store(space, SeqCst);
+    if !space {
+        SPACE_DOWN.store(false, SeqCst);
+    }
     TAKE_WIN_V.store(win_v, SeqCst);
     TAKE_FILES.store(files, SeqCst);
     TAKE_WIN_E.store(win_e, SeqCst);
-    let on = files || win_e || win_v;
+    let on = files || win_e || win_v || space;
     if on == (HOOK_THREAD.load(SeqCst) != 0) {
         return;
     }
@@ -139,6 +159,16 @@ pub fn set_hook(files: bool, win_e: bool, win_v: bool) {
 unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
     let vk = k.vkCode as u16;
+    if code == HC_ACTION as i32 && TAKE_SPACE.load(SeqCst) && k.dwExtraInfo != MAGIC {
+        let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+        if vk == VK_SPACE.0 {
+            if take_space(down, k.time) {
+                return LRESULT(1);
+            }
+        } else if down && (0x30..=0x5A).contains(&vk) && !held(VK_CONTROL) {
+            TYPED.store(k.time, SeqCst);
+        }
+    }
     if code == HC_ACTION as i32 && (vk == VK_V.0 || vk == VK_DELETE.0 || vk == VK_E.0) && k.dwExtraInfo != MAGIC {
         let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let taken = SWALLOWED.load(SeqCst) == vk as u32;
@@ -183,6 +213,33 @@ unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     CallNextHookEx(None, code, w, l)
 }
 
+/// Takes Space from the file list of Explorer until it is let go.
+unsafe fn take_space(down: bool, time: u32) -> bool {
+    let quiet = time.wrapping_sub(SPACE_AT.swap(time, SeqCst));
+    if SPACE_DOWN.load(SeqCst) && (!down || quiet < 1500) {
+        if !down {
+            SPACE_DOWN.store(false, SeqCst);
+        }
+        return true; // key repeat, or the release
+    }
+    let more = [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(|k| held(k));
+    if !down || more || time.wrapping_sub(TYPED.load(SeqCst)) < 1000 {
+        return false;
+    }
+    let Some(h) = file_view_focused() else { return false };
+    SPACE_DOWN.store(true, SeqCst);
+    let sent = TX.get().is_some_and(|t| t.lock().is_ok_and(|t| t.send((h.0 as isize, VK_SPACE.0, false)).is_ok()));
+    if !sent {
+        SPACE_DOWN.store(false, SeqCst);
+    }
+    sent
+}
+
+/// Whether Space is down now. Windows doesn't count a key that was taken.
+pub fn space_down() -> bool {
+    SPACE_DOWN.load(SeqCst) || unsafe { held(VK_SPACE) }
+}
+
 /// Ctrl and Shift right now.
 pub fn modifiers() -> (bool, bool) {
     unsafe { (held(VK_CONTROL), held(VK_SHIFT)) }
@@ -207,6 +264,10 @@ unsafe fn file_view_focused() -> Option<HWND> {
     }
     let mut g = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
     GetGUIThreadInfo(GetWindowThreadProcessId(top, None), &mut g).ok()?;
+    // In an open menu the keys belong to the menu.
+    if g.flags.0 & (GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE).0 != 0 {
+        return None;
+    }
     matches!(class(g.hwndFocus).as_str(), "DirectUIHWND" | "SysListView32" | "SHELLDLL_DefView").then_some(top)
 }
 

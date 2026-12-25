@@ -46,7 +46,7 @@ Words must all match the name. Also: `*.pdf`, `ext:jpg,png`, `kind:image|video|a
 
 Photos, video, music, PDF, Markdown, Word (`docx`), PowerPoint (`pptx`), Excel and CSV, code and text, archives, fonts.
 They open in a window of their own, and videos wait for you to press play.
-Press Space on a file, or keep the preview pane open (Alt+P). PowerPoint previews leave out charts and effects.
+Hold Space on a file to see it and let go to close it, or press it shortly to keep it open. It works in File Explorer and on the desktop too while Glide is running. The preview pane (Alt+P) stays open beside the list. PowerPoint previews leave out charts and effects.
 Old `doc` and `ppt` files only show a picture. Video uses the decoders Windows and the graphics card provide.
 
 ## Quick tools
@@ -111,7 +111,7 @@ Explorer's own shortcuts work. Extra ones:
 | Ctrl+Y | Redo |
 | Ctrl+I | Ask AI |
 | Ctrl+Shift+1 to 4, 6 | Icon sizes and details. Ctrl+wheel too |
-| Space | Quick look |
+| Space | Quick look: hold it, or press it shortly to keep the file open |
 | In a photo: wheel, R, S, F, E | Zoom, rotate, slideshow, full screen, edit |
 | In a video: Space, [ ], comma and period, M, C, L | Play, speed, single frames, mute, subtitles, repeat |
 | Ctrl+Shift+F | Search text inside files |

@@ -7,7 +7,7 @@ import { $, button, call, el, num, toast, useLook, type Settings } from "./jobs"
 import { about } from "./names";
 import { bucket, isMedia, release, render, thumb, tool, type Extra, type Seen } from "./view";
 
-interface Show { list: Seen[]; at: number; from: string }
+interface Show { list: Seen[]; at: number; from: string; hold?: boolean; gone?: boolean }
 
 const win = getCurrentWindow();
 const root = $("viewer");
@@ -19,6 +19,9 @@ let media = false;
 let extra: Extra = {};
 let slides = 0;
 let whole = false;
+/** Opened with Space, and whether Space was let go again after being held. */
+let quick = false;
+let letGo = false;
 /** Goes up with every file shown, so late answers are dropped. */
 let turn = 0;
 
@@ -78,6 +81,8 @@ async function draw() {
   extra = x;
   if (x.meta) meta.textContent += `, ${x.meta}`;
   $("tools").replaceChildren(count, ...(x.tools ?? []));
+  // With Space held down there is no hand free to press play.
+  if (quick) stage.querySelector<HTMLMediaElement>("video, audio")?.play().catch(() => {});
 }
 stage.addEventListener("meta", (e) => ($("meta").textContent += `, ${(e as CustomEvent<string>).detail}`));
 stage.addEventListener("again", draw);
@@ -156,6 +161,7 @@ document.addEventListener("keydown", (e) => {
   if (on.closest("input:not([type=range]), textarea, select")) return void (e.key === "Escape" && root.focus());
   const k = e.key.toLowerCase();
   if (e.altKey) return; // Alt+F4 and Alt+Space belong to Windows
+  if (k === " " && e.repeat) return e.preventDefault(); // still held from opening
   const stop = () => e.preventDefault();
   if (k === "escape") return whole ? full(false) : extra.back?.() || close();
   // In an editor the keys of a button or slider stay its own.
@@ -187,27 +193,36 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("contextmenu", (e) => getSelection()?.toString() || e.preventDefault());
 
 async function take() {
+  letGo = false;
   const s = await invoke<Show | null>("view_take");
-  if (!s) return;
+  if (!s || s.gone || letGo) return;
   if (extra.dirty?.()) {
     await win.setFocus();
     if (asking || !(await ready())) return;
   }
+  if (letGo) return;
   ({ list, at, from } = s);
+  quick = !!s.hold;
   clearInterval(slides);
   slides = 0;
   draw();
   await win.show();
+  if (letGo) return;
   await win.setFocus();
   root.focus();
 }
 win.listen("view", take);
+win.listen("let-go", () => {
+  letGo = true;
+  if (quick) close();
+});
 // Sent after the window was hidden, however it was closed.
 win.listen("closed", () => {
   turn++;
   clearInterval(slides);
   slides = 0;
   full(false);
+  quick = false;
   release(stage);
   stage.replaceChildren();
   tell(true);

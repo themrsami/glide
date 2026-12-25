@@ -1648,7 +1648,7 @@ async function itemMenu(p: Pane, x: number, y: number) {
   if (isZip(p.path) && !p.finding) {
     return menu(x, y, [
       ["Open", "Enter", () => open(one!), !one],
-      ["Quick look", "Space", quickLook, !one || one.dir],
+      ["Quick look", "Space", quickLook, !one || (one.dir && (isSsh(one.path) || isZip(one.path)))],
       null,
       ["Copy", "Ctrl+C", () => clip(false), !s.length],
       ["Extract here", "", () => extract(s), !s.length],
@@ -1696,6 +1696,7 @@ async function itemMenu(p: Pane, x: number, y: number) {
   menu(x, y, [
     ["Open", "Enter", () => s.forEach((i) => open(i))],
     ...(one?.dir ? ([["Open in new tab", "Ctrl+Enter", () => newTab(one.path)], ["Open in new window", "", () => call("window_new", { path: one.path })], ["Open in Terminal", "", () => termIn(one.path)], [prefs.pins.includes(one.path) ? "Unpin from sidebar" : "Pin to sidebar", "", () => pin(one.path)]] as Entry[]) : []),
+    ...(one?.dir && !one.bin && !isSsh(one.path) && !isZip(one.path) ? ([["Quick look", "Space", () => view(one, true)]] as Entry[]) : []),
     ...(one && !one.dir ? ([["Quick look", "Space", () => view(one, true)], ...(isZip(one.path) || isSsh(one.path) ? [] : [["Earlier versions", "", () => versions(one)]])] as Entry[]) : []),
     ...(one && !one.dir && !native?.some((n) => /^open with/i.test(n.label)) ? ([["Open with", "", () => call("open_path", { path: one.path, verb: "openas" })]] as Entry[]) : []),
     ...(p.loose && one ? ([["Show in folder", "", () => p.go(parent(one.path), "new", one.name)]] as Entry[]) : []),
@@ -2130,14 +2131,14 @@ function grip() {
 }
 
 /** Opens a file in the viewer window, with its neighbours to leaf through. */
-function view(start: Item, quick: boolean) {
+function view(start: Item, quick: boolean, hold = false) {
   $("preview").querySelectorAll<HTMLMediaElement>("video, audio").forEach((v) => v.pause());
   const media = isMedia(start);
   const list = pane().view.filter((i) => !i.dir && !i.bin && (media ? isMedia(i) : quick || opensHere(i)));
   const at = list.findIndex((i) => i.path === start.path);
   if (at < 0) list.splice(0, list.length, start);
   const slim = list.map(({ name, path, size, time, dir, film }) => ({ name, path, size, time, dir, film }));
-  call("view_open", { show: { list: slim, at: Math.max(0, at), from: getCurrentWindow().label } });
+  call("view_open", { show: { list: slim, at: Math.max(0, at), from: getCurrentWindow().label, hold } });
 }
 // The selection follows the viewer, so closing it leaves you at the last file seen.
 getCurrentWindow().listen<{ path: string; done: boolean }>("viewed", ({ payload: v }) => {
@@ -2146,11 +2147,13 @@ getCurrentWindow().listen<{ path: string; done: boolean }>("viewed", ({ payload:
   if (v.done) pane().scroll.focus();
 });
 const editable = (i: Item) => !i.film && i.size < 8 << 20 && /^(txt|log|md|markdown|html?|xhtml|css|scss|sass|less|[cm]?[jt]sx?|json[c5]?|xml|svg|ya?ml|toml|ini|cfg|conf|env|properties|py|rs|c|h|cpp|hpp|cs|java|kt|go|php|rb|lua|sql|sh|bat|cmd|ps1|vue|svelte|gitignore|editorconfig)$/.test(ext(i.name));
-function quickLook() {
+/** Space. Held down, the viewer closes when it is let go. */
+function quickLook(e?: KeyboardEvent) {
+  if (e?.repeat) return;
   const i = pane().selected[0];
-  if (i && isSsh(i.path)) return i.dir ? undefined : ssh.opened(i).then((x) => view(x, true), () => {});
-  if (i && isZip(i.path)) return i.dir ? undefined : unpacked(i).then((x) => view(x, true));
-  if (i && !i.bin) view(i, true);
+  if (i && isSsh(i.path)) return i.dir ? undefined : ssh.opened(i).then((x) => view(x, true, true), () => {});
+  if (i && isZip(i.path)) return i.dir ? undefined : unpacked(i).then((x) => view(x, true, true));
+  if (i && !i.bin) view(i, true, true);
 }
 
 /* Address and search */

@@ -94,7 +94,7 @@ No other program to install, no account, no subscription.
 ![A spreadsheet open in Glide](docs/images/table.png)
 
 - **Open without another program:** photos, video, music, PDF, Markdown, Word, Excel, CSV, PowerPoint, code, archives and fonts.
-- **Quick look:** press Space, or keep the preview open beside the list.
+- **Quick look:** hold Space to see a file, and let go to close it. In File Explorer and on the desktop too.
 - **Look inside archives:** ZIP, 7z, RAR and TAR, and extract them.
 - **Slideshow and subtitles:** for a folder of photos, and for videos.
 - **Protected files:** open ZIP, 7z, RAR, PDF and Office files with their password.
@@ -182,7 +182,7 @@ Glide needs Windows 10 or 11 with WebView2, which Windows 11 has built in. The u
 
 **Windows shows a warning?** Glide is new and not signed yet, so SmartScreen may say "Unknown publisher". You don't have to take our word for it: every release is built by GitHub from this code, comes with its SHA-256, and can be checked:
 
-    gh attestation verify Glide-Setup-0.16.1.exe --repo themrsami/glide
+    gh attestation verify Glide-Setup-0.17.0.exe --repo themrsami/glide
 
 ## Shortcuts
 
@@ -205,7 +205,7 @@ The ones you know from File Explorer work. These are extra:
 
 A file manager that replaces Explorer has to do things that deserve an explanation:
 
-- **Keyboard:** Glide listens for Ctrl+V, Delete and Win+E so it can handle them in place of Explorer. The code is in [`shell.rs`](src-tauri/src/shell.rs).
+- **Keyboard:** Glide listens for Ctrl+V, Delete, Space and Win+E so it can handle them in place of Explorer. The code is in [`shell.rs`](src-tauri/src/shell.rs).
 - **Clipboard history:** kept on your PC, encrypted for your Windows account, without what password managers copy. You can turn it off.
 - **Internet:** no account, no ads, no tracking. The only internet addresses in Glide's code are the AI providers, used when you set one up. What the AI reads goes to the provider you chose.
 - **Phone sharing:** stays on your own Wi-Fi and ends when you stop it.

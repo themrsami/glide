@@ -216,6 +216,7 @@ function drawSettings() {
   $<HTMLInputElement>("set-viewer").checked = settings.viewer;
   $<HTMLInputElement>("set-clip").checked = !!settings.clipboard;
   $<HTMLInputElement>("set-dock").checked = settings.dock !== false;
+  $<HTMLInputElement>("set-space").checked = settings.space !== false;
   $<HTMLInputElement>("set-winv").checked = !!settings.clipboard && !!settings.winV;
   $<HTMLInputElement>("set-winv").disabled = !settings.clipboard;
   useLook(settings);
@@ -228,6 +229,7 @@ $("set-taskbar").onchange = () => save({ taskbar: $<HTMLInputElement>("set-taskb
 $("set-open").onchange = () => save({ openFolders: $<HTMLInputElement>("set-open").checked });
 $("set-viewer").onchange = () => save({ viewer: $<HTMLInputElement>("set-viewer").checked });
 $("set-dock").onchange = () => save({ dock: $<HTMLInputElement>("set-dock").checked });
+$("set-space").onchange = () => save({ space: $<HTMLInputElement>("set-space").checked });
 $("set-clip").onchange = () => save({ clipboard: $<HTMLInputElement>("set-clip").checked });
 $("set-winv").onchange = () => save({ winV: $<HTMLInputElement>("set-winv").checked });
 /** Folders whose files keep their earlier versions. */

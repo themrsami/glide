@@ -129,16 +129,71 @@ pub fn show_copier(app: AppHandle, settings: Option<bool>) {
     }
 }
 
+/// Space held down shows a file for just that long. After a short press it stays open.
+fn until_let_go(app: AppHandle) {
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    static TURN: AtomicU32 = AtomicU32::new(0);
+    let my = TURN.fetch_add(1, SeqCst) + 1;
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        while shell::space_down() {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            if TURN.load(SeqCst) != my {
+                return;
+            }
+        }
+        if start.elapsed().as_millis() < 300 {
+            return;
+        }
+        if let Some(v) = app.state::<App>().viewing.lock().unwrap().as_mut() {
+            v["gone"] = true.into();
+        }
+        let _ = app.emit_to("viewer", "let-go", ());
+    });
+}
+
+/// Files picked in File Explorer or on the desktop.
+pub fn look(app: &AppHandle, paths: Vec<PathBuf>) {
+    let list: Vec<_> = paths
+        .iter()
+        .filter_map(|p| {
+            let m = std::fs::metadata(p).ok()?;
+            let name = p.file_name()?.to_string_lossy();
+            Some(serde_json::json!({ "name": name, "path": p, "size": m.file_size(), "time": ms(m.last_write_time() as i64), "dir": m.is_dir() }))
+        })
+        .collect();
+    if !list.is_empty() {
+        view_open(app.clone(), serde_json::json!({ "list": list, "at": 0, "from": "", "hold": true }));
+    }
+}
+
 /// Shows files in the viewer window. It is made once and then kept for reuse.
 #[tauri::command]
 pub fn view_open(app: AppHandle, show: serde_json::Value) {
+    let hold = show["hold"] == true;
     *app.state::<App>().viewing.lock().unwrap() = Some(show);
+    if hold {
+        until_let_go(app.clone());
+    }
     if let Some(w) = app.get_webview_window("viewer") {
         let _ = w.unminimize();
         let _ = app.emit_to("viewer", "view", ());
         return;
     }
+    make_viewer(app, 0);
+}
+
+/// Makes the viewer before it is wanted, so the first file shows at once too.
+pub fn warm(app: &AppHandle) {
+    // Stay out of the way while Windows is still signing in.
+    make_viewer(app.clone(), if std::env::args().any(|a| a == "--hidden") { 25_000 } else { 1500 });
+}
+fn make_viewer(app: AppHandle, wait: u64) {
     std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        if app.get_webview_window("viewer").is_some() {
+            return;
+        }
         let _ = WebviewWindowBuilder::new(&app, "viewer", WebviewUrl::App("viewer.html".into()))
             .title("Glide")
             .background_color(ground(&app))

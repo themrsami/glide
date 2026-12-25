@@ -70,10 +70,12 @@ struct Settings {
     history_room: u64,
     /// A bar of Glide's folders beside the Open and Save windows of other programs.
     dock: bool,
+    /// Space shows the selected file, also in File Explorer and on the desktop.
+    space: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { is_default: false, open_folders: false, taskbar: None, theme: "system".into(), accent: "petrol".into(), viewer: true, policy: "ask".into(), verify: false, auto_close: true, clipboard: true, win_v: false, photo_words: true, history: true, history_in: None, history_room: 2048, dock: true }
+        Settings { is_default: false, open_folders: false, taskbar: None, theme: "system".into(), accent: "petrol".into(), viewer: true, policy: "ask".into(), verify: false, auto_close: true, clipboard: true, win_v: false, photo_words: true, history: true, history_in: None, history_room: 2048, dock: true, space: true }
     }
 }
 
@@ -542,7 +544,7 @@ fn save_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
     if was.clipboard != settings.clipboard || was.win_v != settings.win_v {
         shell::register(settings.is_default, settings.open_folders || (settings.clipboard && settings.win_v)).map_err(|e| e.to_string())?;
     }
-    shell::set_hook(settings.is_default, settings.open_folders, settings.clipboard && settings.win_v);
+    shell::set_hook(settings.is_default, settings.open_folders, settings.clipboard && settings.win_v, settings.space);
     clip::set_on(settings.clipboard);
     catch::set(&app, settings.open_folders, settings.dock);
     if was.on_taskbar() != settings.on_taskbar() {
@@ -578,6 +580,8 @@ fn main() {
         return;
     }
     tauri::Builder::default()
+        // Otherwise the key hook goes deaf while a window of Glide has the keyboard.
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if !handle_args(app, &args) {
                 files::open_window(app, None);
@@ -689,6 +693,7 @@ fn main() {
                 shell::Ask::Paste(clip, dest) => paste(&a, clip, dest),
                 shell::Ask::Delete(paths, permanent) => explorer_delete(&a, paths, permanent),
                 shell::Ask::Window => files::open_window(&a, None),
+                shell::Ask::Look(paths) => files::look(&a, paths),
                 shell::Ask::Clips => clip::show(&a),
             });
             if settings.on_taskbar() {
@@ -702,8 +707,9 @@ fn main() {
                 // Also refreshes the registered path if the app has moved.
                 let _ = shell::register(settings.is_default, settings.open_folders || keys);
                 let _ = settings.open_folders.then(|| shell::register_folders(true));
-                shell::set_hook(settings.is_default, settings.open_folders, keys);
             }
+            shell::set_hook(settings.is_default, settings.open_folders, keys, settings.space);
+            files::warm(&h);
             // GLIDE_CATCH lets a test copy do it without taking over the folders of Windows.
             catch::set(&h, settings.open_folders || std::env::var_os("GLIDE_CATCH").is_some(), settings.dock);
             unfinished::look(&h);
