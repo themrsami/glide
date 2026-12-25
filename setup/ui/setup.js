@@ -3,7 +3,7 @@ const asked = new URLSearchParams(location.search);
 let onStep = () => {};
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const pretend = {
-  info: async () => ({ removes: asked.has("remove"), version: "0.17.0", old: asked.get("old"), dir: "C:\\Users\\You\\AppData\\Local\\Glide", standard: true, size: 27e6 }),
+  info: async () => ({ removes: asked.has("remove"), version: "0.17.1", old: asked.get("old"), dir: "C:\\Users\\You\\AppData\\Local\\Glide", standard: true, size: 27e6 }),
   folders: async () => ["Documents", "Games", "Pictures", "Programs", "Projects", "Tools", "Videos", "Work"].map((n) => [n, `D:\\${n}`]),
   run: async () => { for (let i = 1; i <= 20; i++) await wait(70), onStep({ text: "Copying files", part: i / 20 }); },
 };

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Glide",
-  "version": "0.17.0",
+  "version": "0.17.1",
   "identifier": "app.glide.copier",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "title": "Glide", "width": 480, "height": 660, "minWidth": 420, "minHeight": 480,
-        "decorations": false, "shadow": true, "visible": false, "center": true, "backgroundColor": "#182123"
+        "decorations": false, "shadow": true, "visible": false, "focus": false, "center": true, "backgroundColor": "#182123"
       }
     ],
     "security": { "dangerousDisableAssetCspModification": ["style-src"], "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob: http://asset.localhost; img-src 'self' data: blob: http://thumb.localhost http://asset.localhost; media-src blob: http://asset.localhost; frame-src http://live.localhost; connect-src ipc: http://ipc.localhost http://asset.localhost",

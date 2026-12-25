@@ -182,7 +182,7 @@ Glide needs Windows 10 or 11 with WebView2, which Windows 11 has built in. The u
 
 **Windows shows a warning?** Glide is new and not signed yet, so SmartScreen may say "Unknown publisher". You don't have to take our word for it: every release is built by GitHub from this code, comes with its SHA-256, and can be checked:
 
-    gh attestation verify Glide-Setup-0.17.0.exe --repo themrsami/glide
+    gh attestation verify Glide-Setup-0.17.1.exe --repo themrsami/glide
 
 ## Shortcuts
 

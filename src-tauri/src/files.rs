@@ -199,6 +199,8 @@ fn make_viewer(app: AppHandle, wait: u64) {
             .background_color(ground(&app))
             .inner_size(1080.0, 760.0)
             .min_inner_size(560.0, 400.0)
+            // It is made while someone may be typing elsewhere.
+            .focused(false)
             .decorations(false)
             .shadow(true)
             .visible(false)
