@@ -4,6 +4,8 @@ mod catch;
 mod ai_tools;
 mod clip;
 mod code;
+mod details;
+mod device;
 mod drives;
 mod edit;
 mod erase;
@@ -508,11 +510,52 @@ fn load(app: AppHandle) -> (Update, Settings) {
     (st.update(), s)
 }
 
+/// Bytes needed and bytes free, when a drive has too little room for these.
+fn no_room(app: &AppHandle, sources: &[PathBuf], dest: &Path, moving: bool) -> Option<(u64, u64)> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut free = 0;
+    let at = dest.ancestors().find(|p| p.is_dir())?;
+    unsafe { GetDiskFreeSpaceExW(windows::core::PCWSTR(ops::z(at).as_ptr()), Some(&mut free), None, None) }.ok()?;
+    let ix = app.state::<App>().index.clone();
+    let end = Instant::now() + Duration::from_millis(700);
+    let mut need = 0;
+    for s in sources {
+        // Moving on one drive takes no room.
+        if moving && files::same_drive(s.clone(), dest.to_path_buf()) {
+            continue;
+        }
+        let Ok(m) = s.symlink_metadata() else { continue };
+        if !m.is_dir() {
+            need += m.len();
+        } else if let Some((n, _)) = ix.folder_size(&s.to_string_lossy()) {
+            need += n;
+        } else {
+            let mut open = vec![s.clone()];
+            while let Some(d) = open.pop() {
+                for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                    // Counting must not hold up the copying.
+                    if Instant::now() > end {
+                        return (need > free).then_some((need, free));
+                    }
+                    let Ok(m) = e.metadata() else { continue };
+                    if m.is_dir() { open.push(e.path()) } else { need += m.len() }
+                }
+            }
+        }
+    }
+    (need > free).then_some((need, free))
+}
+
 #[tauri::command(async)]
-fn start(app: AppHandle, sources: Vec<PathBuf>, dest: PathBuf, moving: bool, seq: Option<u32>) -> Result<(), String> {
+fn start(app: AppHandle, sources: Vec<PathBuf>, dest: PathBuf, moving: bool, seq: Option<u32>, sure: Option<bool>) -> Result<(), String> {
     if !shell::writable(&dest) && dest.is_dir() {
         // The caller offers to continue with administrator rights.
         return Err("needs-admin".into());
+    }
+    if sure != Some(true) {
+        if let Some((need, free)) = no_room(&app, &sources, &dest, moving) {
+            return Err(format!("no-room|{need}|{free}"));
+        }
     }
     let job = begin(&app, sources, dest, if moving { Op::Move } else { Op::Copy }, true)?;
     if let (true, Some(seq)) = (moving, seq) {
@@ -521,11 +564,40 @@ fn start(app: AppHandle, sources: Vec<PathBuf>, dest: PathBuf, moving: bool, seq
     Ok(())
 }
 
+fn job_of(app: &AppHandle, id: u32) -> Option<Arc<Job>> {
+    app.state::<App>().jobs.lock().unwrap().iter().find(|e| e.id == id).map(|e| e.job.clone())
+}
+
+/// Two files that want one name, with what is known of both.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Twin {
+    from: String,
+    to: String,
+    from_size: u64,
+    to_size: u64,
+    from_time: i64,
+    to_time: i64,
+}
+#[tauri::command(async)]
+fn clashes(app: AppHandle, id: u32) -> Vec<Twin> {
+    let l = job_of(&app, id).map(|j| j.clashes(3000)).unwrap_or_default();
+    l.into_iter().map(|c| Twin { from: c.from, to: c.to, from_size: c.from_size, to_size: c.to_size, from_time: files::ms(c.from_time), to_time: files::ms(c.to_time) }).collect()
+}
+/// An answer for each of these files, and one for all others.
+#[tauri::command(async)]
+fn act_each(app: AppHandle, id: u32, each: Vec<(String, String)>, rest: String) {
+    let Some(job) = job_of(&app, id) else { return };
+    job.decide_each(each.into_iter().map(|(p, a)| (p, policy(&a))).collect(), policy(&rest));
+    let st = app.state::<App>();
+    let _ = app.emit("jobs", st.update());
+    st.wake.notify_all();
+}
+
 #[tauri::command(async)]
 fn act(app: AppHandle, id: u32, action: String) {
     let st = app.state::<App>();
-    let job = st.jobs.lock().unwrap().iter().find(|e| e.id == id).map(|e| e.job.clone());
-    let Some(job) = job else { return };
+    let Some(job) = job_of(&app, id) else { return };
     match action.as_str() {
         "pause" => job.pause(true),
         "resume" => job.pause(false),
@@ -645,7 +717,7 @@ fn main() {
             }));
         })
         .manage(App::default())
-        .invoke_handler(tauri::generate_handler![grow::growth, clip_seq, clip_plain, ssh::ssh_answer, ssh::ssh_hosts, ssh::ssh_list, ssh::ssh_make, ssh::ssh_rename, ssh::ssh_clash, ssh::ssh_get, ssh::ssh_take, ssh::ssh_edited, ssh::ssh_save, ssh::ssh_put, ssh::ssh_delete, git::git_state, git::stat, git::git_diff, git::build_folders, term::term_shells, term::term_open, term::term_write, term::term_size, term::term_close, photos::similar, photos::photo_words, photos::photo_state, history::versions, history::version_look, history::version_back, history::lost, history::history_state, unfinished::unfinished, unfinished::unfinished_end, load, start, act, failures, clear, reveal, save_settings, hide, take_sent, clip::clips, clip::clip_text, clip::clip_picture, clip::clip_pin, clip::clip_edit, clip::clip_forget, clip::clip_pause, clip::clip_show, catch::bar_go, ai::ai_state, ai::ai_refresh, ai::ai_connect, ai::ai_forget, ai::ai_choose, ai::ai_send, ai::ai_answer, ai::ai_stop, ai::ai_end, history::version_drop, history::version_text, history::history_clear, history::history_files, ai::ai_undo, ai::ai_keep, ai::ai_chats, ai::ai_open, ai::ai_drop, clip::clip_use, clip::clip_target, tray::tray_pick, clip_read, clip_write,
+        .invoke_handler(tauri::generate_handler![grow::growth, clip_seq, clip_plain, ssh::ssh_answer, ssh::ssh_hosts, ssh::ssh_list, ssh::ssh_make, ssh::ssh_rename, ssh::ssh_clash, ssh::ssh_get, ssh::ssh_take, ssh::ssh_edited, ssh::ssh_save, ssh::ssh_put, ssh::ssh_delete, git::git_state, git::stat, git::git_diff, git::build_folders, term::term_shells, term::term_open, term::term_write, term::term_size, term::term_close, photos::similar, photos::photo_words, photos::photo_state, history::versions, history::version_look, history::version_back, history::lost, history::history_state, unfinished::unfinished, unfinished::unfinished_end, load, start, act, clashes, act_each, details::columns, details::folder_face, details::libraries, device::devices, device::device_list, device::device_copy, device::device_delete, device::device_take, device::share_windows, failures, clear, reveal, save_settings, hide, take_sent, clip::clips, clip::clip_text, clip::clip_picture, clip::clip_pin, clip::clip_edit, clip::clip_forget, clip::clip_pause, clip::clip_show, catch::bar_go, ai::ai_state, ai::ai_refresh, ai::ai_connect, ai::ai_forget, ai::ai_choose, ai::ai_send, ai::ai_answer, ai::ai_stop, ai::ai_end, history::version_drop, history::version_text, history::history_clear, history::history_files, ai::ai_undo, ai::ai_keep, ai::ai_chats, ai::ai_open, ai::ai_drop, clip::clip_use, clip::clip_target, tray::tray_pick, clip_read, clip_write,
             files::files_ready, files::window_new, files::view_open, files::view_take, files::take_open, files::take_reveal, share::share_start, share::share_open, share::share_state, share::share_stop, files::show_copier, files::list, files::places, files::search, files::search_end, files::folder_sizes, files::peek,
             files::watch, files::create, files::rename, files::delete, files::undo, files::bin_list, files::bin_restore, files::bin_empty,
             files::bin_delete, files::open_path, files::terminal, files::properties, files::menu_open, files::menu_sub, files::menu_run, files::menu_close, files::make_shortcut, files::elevated,
@@ -660,6 +732,9 @@ fn main() {
             if matches!(e, WindowEvent::Destroyed) {
                 term::leave(w.label());
                 files::unwatch_window(w.app_handle(), w.label());
+            }
+            if w.label().starts_with("files") && matches!(e, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+                files::moved(w);
             }
             if matches!(e, WindowEvent::Focused(false)) && w.label() == "tray" {
                 let _ = w.hide();
@@ -751,7 +826,10 @@ fn main() {
             catch::set(&h, settings.open_folders || std::env::var_os("GLIDE_CATCH").is_some(), settings.dock);
             unfinished::look(&h);
             tidy::watch(&h);
-            std::thread::spawn(pack::tidy);
+            std::thread::spawn(|| {
+                pack::tidy();
+                device::tidy();
+            });
             let ix = st.index.clone();
             std::thread::spawn(move || ix.sync_drives());
 

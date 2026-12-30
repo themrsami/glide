@@ -65,7 +65,7 @@ let name: HTMLButtonElement;
 
 /* The panel */
 
-export async function toggle(on = host.hidden) {
+export async function toggle(on = !!host.hidden) {
   prefs.ask = on;
   save();
   if (!on) {

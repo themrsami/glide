@@ -94,6 +94,70 @@ fn ground(app: &AppHandle) -> tauri::window::Color {
     if light { tauri::window::Color(0xe4, 0xe9, 0xe6, 255) } else { tauri::window::Color(0x18, 0x21, 0x23, 255) }
 }
 
+/* Where windows were */
+
+#[derive(Serialize, serde::Deserialize, Clone, Copy, PartialEq, Default, Debug)]
+struct Spot {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    max: bool,
+}
+static SPOT: Mutex<Option<Spot>> = Mutex::new(None);
+fn spot_file(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_config_dir().ok().map(|d| d.join("window.json"))
+}
+fn spot(app: &AppHandle) -> Option<Spot> {
+    if let Some(s) = *SPOT.lock().unwrap() {
+        return Some(s);
+    }
+    serde_json::from_slice(&std::fs::read(spot_file(app)?).ok()?).ok()
+}
+/// Notes where a file manager window is, so the next one opens there.
+pub fn moved(w: &tauri::Window) {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    static WRITING: AtomicBool = AtomicBool::new(false);
+    if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(true) || w.is_fullscreen().unwrap_or(true) {
+        return;
+    }
+    let max = w.is_maximized().unwrap_or(false);
+    let (Ok(p), Ok(s)) = (w.outer_position(), w.inner_size()) else { return };
+    let was = spot(w.app_handle());
+    // Of a maximized window the size it goes back to is kept.
+    let new = match (max, was) {
+        (true, Some(was)) => Spot { max, ..was },
+        _ => Spot { x: p.x, y: p.y, w: s.width, h: s.height, max },
+    };
+    *SPOT.lock().unwrap() = Some(new);
+    if was == Some(new) || WRITING.swap(true, SeqCst) {
+        return;
+    }
+    let app = w.app_handle().clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        WRITING.store(false, SeqCst);
+        if let (Some(f), Some(s)) = (spot_file(&app), *SPOT.lock().unwrap()) {
+            let _ = std::fs::create_dir_all(f.parent().unwrap());
+            let _ = std::fs::write(f, serde_json::to_vec(&s).unwrap());
+        }
+    });
+}
+/// Where a new window goes: where the last one was, unless that screen is gone.
+fn place_for(app: &AppHandle) -> Option<Spot> {
+    let mut s = spot(app).filter(|s| s.w >= 400 && s.h >= 300)?;
+    let taken: Vec<_> = app.webview_windows().values().filter(|w| w.label().starts_with("files") && w.is_visible().unwrap_or(false)).filter_map(|w| w.outer_position().ok()).collect();
+    while taken.iter().any(|p| (p.x - s.x).abs() < 12 && (p.y - s.y).abs() < 12) {
+        s.x += 32;
+        s.y += 32;
+        s.max = false;
+    }
+    // The bar at the top has to be within reach.
+    let (mx, my) = (s.x + s.w as i32 / 2, s.y + 20);
+    let all = app.available_monitors().ok()?;
+    all.iter().any(|m| (m.position().x..m.position().x + m.size().width as i32).contains(&mx) && (m.position().y..m.position().y + m.size().height as i32 - 40).contains(&my)).then_some(s)
+}
+
 fn new_window(app: &AppHandle, label: String) {
     let app = app.clone();
     // Building a window from inside a command would block the event loop.
@@ -109,6 +173,20 @@ fn new_window(app: &AppHandle, label: String) {
             .center()
             .build();
         if let Ok(w) = w {
+            if let Some(s) = place_for(&app) {
+                let _ = w.set_position(tauri::PhysicalPosition::new(s.x, s.y));
+                let _ = w.set_size(tauri::PhysicalSize::new(s.w, s.h));
+                if s.max {
+                    cloak(&w, true);
+                    let _ = w.maximize();
+                    // The page takes this away once it has drawn.
+                    let w = w.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(2500));
+                        cloak(&w, false);
+                    });
+                }
+            }
             std::thread::sleep(Duration::from_secs(4));
             // Normally the page shows itself once it has drawn; this is the safety net.
             let _ = w.show();
@@ -238,9 +316,12 @@ pub struct Listing {
     sizes: Vec<u64>,
     /// Milliseconds since 1970.
     times: Vec<i64>,
-    /// 1 folder, 2 hidden, 4 link, 8 system, 16 read-only.
+    /// 1 folder, 2 hidden, 4 link, 8 system, 16 read-only, 32 video, 64 only in the cloud, 128 always kept here.
     flags: Vec<u8>,
+    created: Vec<i64>,
     writable: bool,
+    /// OneDrive or another program keeps this folder in the cloud too.
+    cloud: bool,
 }
 
 pub fn ms(ft: i64) -> i64 {
@@ -270,7 +351,7 @@ pub fn list(path: String) -> Res<Listing> {
     if !p.is_absolute() {
         return Err("This folder could not be found".into());
     }
-    let mut l = Listing { writable: shell::writable(&p), ..Default::default() };
+    let mut l = Listing { writable: shell::writable(&p), cloud: crate::details::in_cloud(&p), ..Default::default() };
     let away = |e: std::io::Error| match p.ancestors().last() {
         Some(r) if matches!(e.raw_os_error(), Some(2 | 3 | 21)) && !r.exists() => "This drive is not connected. The folder comes back when the drive does".into(),
         _ => err(e),
@@ -284,7 +365,8 @@ pub fn list(path: String) -> Res<Listing> {
         l.names.push(e.file_name().to_string_lossy().into_owned());
         l.sizes.push(m.file_size());
         l.times.push(ms(m.last_write_time() as i64));
-        l.flags.push(dir as u8 | ((a & 2 != 0) as u8) << 1 | (link as u8) << 2 | ((a & 4 != 0) as u8) << 3 | ((a & 1 != 0) as u8) << 4 | ((!dir && film(&e.path(), m.file_size(), m.last_write_time())) as u8) << 5);
+        l.created.push(ms(m.creation_time() as i64));
+        l.flags.push(((a & 0x44_1000 != 0) as u8) << 6 | ((a & 0x8_0000 != 0) as u8) << 7 | dir as u8 | ((a & 2 != 0) as u8) << 1 | (link as u8) << 2 | ((a & 4 != 0) as u8) << 3 | ((a & 1 != 0) as u8) << 4 | ((!dir && film(&e.path(), m.file_size(), m.last_write_time())) as u8) << 5);
     }
     l.path = p.display().to_string();
     Ok(l)
@@ -437,7 +519,8 @@ pub fn search_end(win: WebviewWindow) {
 }
 
 #[tauri::command(async)]
-pub fn search(app: AppHandle, win: WebviewWindow, query: String, scope: Option<String>) -> Found {
+pub fn search(app: AppHandle, win: WebviewWindow, query: String, scope: Option<String>, limit: Option<usize>) -> Found {
+    let limit = limit.unwrap_or(1000).min(100_000);
     let ix = &app.state::<App>().index;
     let t = std::time::Instant::now();
     let unknown = scope.as_deref().filter(|s| !ix.knows(s) && !query.trim().is_empty());
@@ -448,9 +531,9 @@ pub fn search(app: AppHandle, win: WebviewWindow, query: String, scope: Option<S
             std::thread::sleep(Duration::from_millis(5));
         }
         let v = l.hits.lock().unwrap();
-        (v.iter().take(1000).cloned().collect(), v.len(), Some(!done()))
+        (v.iter().take(limit).cloned().collect(), v.len(), Some(!done()))
     } else {
-        let (hits, total) = ix.search(&query, scope.as_deref(), 1000);
+        let (hits, total) = ix.search(&query, scope.as_deref(), limit);
         (hits, total, None)
     };
     let micros = t.elapsed().as_micros() as u64;

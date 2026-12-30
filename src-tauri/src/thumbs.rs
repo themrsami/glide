@@ -147,6 +147,10 @@ fn key(path: &str, size: i32) -> Option<PathBuf> {
 }
 
 fn get(path: &str, size: i32, icon: bool) -> Option<Vec<u8>> {
+    if icon && Path::new(path).is_dir() {
+        // Asked only for folders that were given an icon.
+        return ops::render(path, size, true);
+    }
     if icon {
         // Only a logo of its own counts. For the rest Glide draws the icon.
         return if ops::has_logo(path) { ops::render(path, size, true) } else { None };
