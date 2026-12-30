@@ -28,7 +28,32 @@ pub fn err(e: std::io::Error) -> String {
 
 /* Windows */
 
+/// Windows on their way. One is not in the list of windows until it is built, and
+/// asking again in that moment must not make a second one.
+static COMING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+struct Coming(String);
+impl Coming {
+    /// `None` when it is being made already, or is there.
+    fn claim(app: &AppHandle, label: &str) -> Option<Self> {
+        let mut all = COMING.lock().unwrap();
+        if app.get_webview_window(label).is_some() || all.iter().any(|l| l == label) {
+            return None;
+        }
+        all.push(label.into());
+        Some(Coming(label.into()))
+    }
+}
+impl Drop for Coming {
+    fn drop(&mut self) {
+        COMING.lock().unwrap().retain(|l| *l != self.0);
+    }
+}
+
+/// When a folder was last asked for.
+static ASKED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
 pub fn open_window(app: &AppHandle, path: Option<String>) {
+    *ASKED.lock().unwrap() = Some(std::time::Instant::now());
     let st = app.state::<App>();
     if let Some(p) = path {
         st.open.lock().unwrap().push(p);
@@ -45,6 +70,7 @@ pub fn open_window(app: &AppHandle, path: Option<String>) {
             });
         }
         let _ = w.emit("open", ());
+        insist(app);
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
@@ -63,6 +89,22 @@ pub fn point_at(app: &AppHandle, items: Vec<PathBuf>) {
     // Kept first: the page asks for them as soon as it hears of them.
     app.state::<App>().reveal.lock().unwrap().extend(items);
     let _ = app.emit_to("files", "reveal", ());
+    insist(app);
+}
+/// A page that is still starting on a busy PC can miss what it is told, without anyone
+/// noticing. What it was asked stays here until it takes it, so it is told again.
+fn insist(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let st = app.state::<App>();
+        for wait in [120, 180, 300, 600, 1200, 2400, 4000] {
+            std::thread::sleep(Duration::from_millis(wait));
+            if st.open.lock().unwrap().is_empty() && st.reveal.lock().unwrap().is_empty() {
+                return;
+            }
+            let _ = app.emit_to("files", "open", ());
+        }
+    });
 }
 
 /// Keeps a window off the screen while it is open and drawing.
@@ -159,6 +201,8 @@ fn place_for(app: &AppHandle) -> Option<Spot> {
 }
 
 fn new_window(app: &AppHandle, label: String) {
+    // The page asks what to open once it is up, so nothing asked meanwhile is lost.
+    let Some(coming) = Coming::claim(app, &label) else { return };
     let app = app.clone();
     // Building a window from inside a command would block the event loop.
     std::thread::spawn(move || {
@@ -172,6 +216,7 @@ fn new_window(app: &AppHandle, label: String) {
             .visible(false)
             .center()
             .build();
+        drop(coming);
         if let Ok(w) = w {
             if let Some(s) = place_for(&app) {
                 let _ = w.set_position(tauri::PhysicalPosition::new(s.x, s.y));
@@ -284,9 +329,12 @@ pub fn warm(app: &AppHandle) {
 fn make_viewer(app: AppHandle, wait: u64) {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(wait));
-        if app.get_webview_window("viewer").is_some() {
-            return;
+        // Making a window holds up all others for half a second. While folders are being
+        // opened one after the other, that can wait. A file to be shown can't.
+        while wait > 0 && ASKED.lock().unwrap().is_some_and(|t| t.elapsed().as_millis() < 1400) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
+        let Some(_coming) = Coming::claim(&app, "viewer") else { return };
         let _ = WebviewWindowBuilder::new(&app, "viewer", WebviewUrl::App("viewer.html".into()))
             .title("Glide")
             .background_color(ground(&app))

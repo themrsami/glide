@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
 
 const NONE: u32 = u32::MAX;
 pub const DIR: u8 = 1;
@@ -23,6 +24,8 @@ pub const LINK: u8 = 4;
 const DEAD: u8 = 8;
 /// Inside a folder people rarely search on purpose; ranked lower.
 const NOISE: u8 = 16;
+/// The name has capitals, so its lower-case form is kept too, right behind it.
+const CASED: u8 = 32;
 
 struct Node {
     /// Of a folder: everything inside, at any depth.
@@ -42,10 +45,17 @@ struct Node {
 struct Data {
     nodes: Vec<Node>,
     names: Vec<u8>,
-    /// Lower-case names at the same offsets as `names`.
-    lower: Vec<u8>,
     /// Entries that are gone but still take room.
     dead: usize,
+    /// The whole drive is in. From here on it grows a little at a time.
+    full: bool,
+}
+/// Room for `more`. A list doubles when it runs out, which for a whole drive means
+/// hundreds of megabytes for a single new file.
+fn room<T>(v: &mut Vec<T>, more: usize) {
+    if v.capacity() - v.len() < more {
+        v.reserve_exact(more.max(v.len() / 32).max(4096));
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -80,21 +90,41 @@ const QUIET: [&[u8]; 12] = [
 ];
 
 impl Data {
-    fn add(&mut self, parent: u32, name: &str, size: u64, mtime: i64, mut flags: u8) -> u32 {
-        let id = self.nodes.len() as u32;
+    /// Stores a name: where it is, and whether its lower-case form follows it.
+    fn put(&mut self, name: &str) -> (u32, u8) {
+        if self.full {
+            room(&mut self.names, name.len() * 2);
+        }
         let off = self.names.len();
         self.names.extend_from_slice(name.as_bytes());
-        lower(name, &mut self.lower);
+        if name.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
+            return (off as u32, 0);
+        }
+        let mid = self.names.len();
+        lower(name, &mut self.names);
+        if self.names[off..mid] == self.names[mid..] {
+            self.names.truncate(mid);
+            return (off as u32, 0);
+        }
+        (off as u32, CASED)
+    }
+    fn add(&mut self, parent: u32, name: &str, size: u64, mtime: i64, mut flags: u8) -> u32 {
+        let id = self.nodes.len() as u32;
+        let (off, cased) = self.put(name);
+        flags |= cased;
         let mut next = NONE;
         if parent != NONE {
             let p = &mut self.nodes[parent as usize];
             next = std::mem::replace(&mut p.child, id);
             flags |= p.flags & NOISE;
-            if flags & DIR != 0 && QUIET.contains(&&self.lower[off..]) {
+            if flags & DIR != 0 && QUIET.contains(&&self.names[self.names.len() - name.len()..]) {
                 flags |= NOISE;
             }
         }
-        self.nodes.push(Node { size, mtime, name: off as u32, parent, child: NONE, next, files: 0, len: name.len() as u16, flags });
+        if self.full {
+            room(&mut self.nodes, 1);
+        }
+        self.nodes.push(Node { size, mtime, name: off, parent, child: NONE, next, files: 0, len: name.len() as u16, flags });
         id
     }
     /// Passes a change in size on to every folder above.
@@ -112,7 +142,8 @@ impl Data {
         if n.flags & DIR != 0 { (n.size as i64, n.files as i64) } else { (n.size as i64, 1) }
     }
     fn low(&self, n: &Node) -> &[u8] {
-        &self.lower[n.name as usize..n.name as usize + n.len as usize]
+        let at = n.name as usize + if n.flags & CASED != 0 { n.len as usize } else { 0 };
+        &self.names[at..at + n.len as usize]
     }
     fn name(&self, n: &Node) -> &str {
         // Only whole strings are ever stored.
@@ -203,15 +234,14 @@ impl Data {
         }
         let live = self.nodes.len() - self.dead;
         let mut to = vec![NONE; self.nodes.len()];
-        let mut d = Data { nodes: Vec::with_capacity(live), names: Vec::with_capacity(self.names.len()), lower: Vec::with_capacity(self.lower.len()), dead: 0 };
+        let mut d = Data { nodes: Vec::with_capacity(live), names: Vec::with_capacity(self.names.len()), ..Default::default() };
         // An entry always comes after its folder, so the new number of that is known.
         for (i, n) in self.nodes.iter().enumerate().filter(|(_, n)| n.flags & DEAD == 0) {
             let parent = if n.parent == NONE { NONE } else { to[n.parent as usize] };
             to[i] = d.nodes.len() as u32;
-            let at = n.name as usize..n.name as usize + n.len as usize;
+            let at = n.name as usize..n.name as usize + n.len as usize * if n.flags & CASED != 0 { 2 } else { 1 };
             let name = d.names.len() as u32;
-            d.names.extend_from_slice(&self.names[at.clone()]);
-            d.lower.extend_from_slice(&self.lower[at]);
+            d.names.extend_from_slice(&self.names[at]);
             let mut next = NONE;
             if parent != NONE {
                 next = std::mem::replace(&mut d.nodes[parent as usize].child, to[i]);
@@ -222,9 +252,9 @@ impl Data {
         *self = d;
     }
     fn fit(&mut self) {
-        self.nodes.shrink_to_fit();
-        self.names.shrink_to_fit();
-        self.lower.shrink_to_fit();
+        self.full = true;
+        self.nodes.shrink_to(self.nodes.len() + self.nodes.len() / 32);
+        self.names.shrink_to(self.names.len() + self.names.len() / 32);
     }
 
     /// The form kept on disk. Only right after a reading, when nothing is dead.
@@ -235,7 +265,7 @@ impl Data {
         w.write_all(MAGIC)?;
         w.write_all(&serial.to_le_bytes())?;
         w.write_all(&(self.nodes.len() as u32).to_le_bytes())?;
-        w.write_all(&(self.names.len() as u32).to_le_bytes())?;
+        w.write_all(&(self.nodes.iter().map(|n| n.len as usize).sum::<usize>() as u32).to_le_bytes())?;
         for n in &self.nodes {
             // The size of a folder is added up again when it is read.
             let size = if n.flags & DIR != 0 { 0 } else { n.size };
@@ -243,9 +273,11 @@ impl Data {
             w.write_all(&n.mtime.to_le_bytes())?;
             w.write_all(&n.parent.to_le_bytes())?;
             w.write_all(&n.len.to_le_bytes())?;
-            w.write_all(&[n.flags])?;
+            w.write_all(&[n.flags & !CASED])?;
         }
-        w.write_all(&self.names)?;
+        for n in &self.nodes {
+            w.write_all(self.name(n).as_bytes())?;
+        }
         drop(w.into_inner().map_err(|e| e.into_error())?);
         std::fs::rename(part, to)
     }
@@ -261,7 +293,7 @@ impl Data {
         if count == 0 || b.len() != 20 + count * ONE + chars {
             return None;
         }
-        let mut d = Data { nodes: Vec::with_capacity(count), names: b[20 + count * ONE..].to_vec(), lower: Vec::with_capacity(chars), dead: 0 };
+        let mut d = Data { nodes: Vec::with_capacity(count), names: Vec::with_capacity(chars + chars / 5), ..Default::default() };
         let all = std::str::from_utf8(&b[20 + count * ONE..]).ok()?;
         let mut off = 0usize;
         for (i, r) in b[20..20 + count * ONE].chunks_exact(ONE).enumerate() {
@@ -270,9 +302,9 @@ impl Data {
             if (i == 0) != (parent == NONE) || (i > 0 && parent as usize >= i) {
                 return None;
             }
-            lower(all.get(off..off + len as usize)?, &mut d.lower);
+            let (name, cased) = d.put(all.get(off..off + len as usize)?);
             let next = if i > 0 { std::mem::replace(&mut d.nodes[parent as usize].child, i as u32) } else { NONE };
-            d.nodes.push(Node { size: u64::from_le_bytes(r[..8].try_into().unwrap()), mtime: i64::from_le_bytes(r[8..16].try_into().unwrap()), name: off as u32, parent, child: NONE, next, files: 0, len, flags: r[22] });
+            d.nodes.push(Node { size: u64::from_le_bytes(r[..8].try_into().unwrap()), mtime: i64::from_le_bytes(r[8..16].try_into().unwrap()), name, parent, child: NONE, next, files: 0, len, flags: r[22] & !CASED | cased });
             off += len as usize;
         }
         if off != chars {
@@ -285,6 +317,7 @@ impl Data {
             p.size = p.size.saturating_add_signed(bytes);
             p.files = p.files.saturating_add(files as u32);
         }
+        d.fit();
         Some(d)
     }
 }
@@ -856,7 +889,12 @@ impl Vol {
     /// Reads the drive again behind what is known. That stays in use and up to date, and
     /// what happens in the meantime is carried over. True when some was lost.
     fn again(&self, rx: &mpsc::Receiver<Change>) -> bool {
-        let new = RwLock::new(Data::default());
+        // It will be about as large as what is known.
+        let new = {
+            let d = self.data.read().unwrap();
+            let more = |n: usize| n + n / 32;
+            RwLock::new(Data { nodes: Vec::with_capacity(more(d.nodes.len() - d.dead)), names: Vec::with_capacity(more(d.names.len())), ..Default::default() })
+        };
         let mut log = Vec::new();
         std::thread::scope(|s| {
             let work = s.spawn(|| self.scan(&new, true));
@@ -1053,7 +1091,11 @@ impl Vol {
         }
         std::thread::scope(|s| {
             for _ in 0..threads {
-                s.spawn(work);
+                s.spawn(|| {
+                    // As fast on a PC at rest, but a folder that is being opened goes first.
+                    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+                    work()
+                });
             }
         });
     }
@@ -1303,6 +1345,26 @@ mod tests {
         assert_eq!(d.weight(0), (30, 3));
         assert_eq!(d.path(d.find(r"C:\keep\stays 1.txt").unwrap()), r"C:\keep\stays 1.txt");
         assert_eq!(d.children(0).count(), 1);
+    }
+
+    /// A new file must not double what a whole drive takes.
+    #[test]
+    fn grows_a_little_at_a_time() {
+        let mut d = Data::default();
+        let c = d.add(NONE, "C:", 0, 0, DIR);
+        for i in 0..200_000 {
+            d.add(c, &format!("File {i}"), 1, 0, 0);
+        }
+        d.fit();
+        for i in 0..20_000 {
+            d.add(c, &format!("Émile {i}.TXT"), 1, 0, 0);
+            assert!(d.nodes.capacity() <= d.nodes.len() + d.nodes.len() / 16 + 4096);
+            assert!(d.names.capacity() <= d.names.len() + d.names.len() / 16 + 4096);
+        }
+        let n = &d.nodes[d.nodes.len() - 1];
+        assert_eq!((d.name(n), d.low(n)), ("Émile 19999.TXT", "émile 19999.txt".as_bytes()));
+        assert_eq!(d.path(d.find(r"C:\FILE 7").unwrap()), r"C:\File 7");
+        assert_eq!(d.hit(1).flags, 0);
     }
 
     /// Follows real changes in a folder, thousands at once.
