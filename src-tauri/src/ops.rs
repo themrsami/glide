@@ -11,7 +11,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Ole::*;
-use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
+use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_RBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -276,24 +276,51 @@ pub fn execute(path: &Path, verb: &str, args: &str, dir: Option<&Path>) -> std::
     })
 }
 
+/// The dialogs of this process that are open.
+fn dialogs() -> HashSet<isize> {
+    unsafe extern "system" fn one(h: HWND, to: LPARAM) -> BOOL {
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == windows::Win32::System::Threading::GetCurrentProcessId() && crate::shell::class(h) == "#32770" && IsWindowVisible(h).as_bool() {
+            (*(to.0 as *mut HashSet<isize>)).insert(h.0 as isize);
+        }
+        true.into()
+    }
+    let mut all = HashSet::new();
+    let _ = unsafe { EnumWindows(Some(one), LPARAM(&mut all as *mut _ as isize)) };
+    all
+}
+
 /// The properties sheet lives on its own thread until it is closed.
 pub fn properties(paths: Vec<PathBuf>) {
     std::thread::spawn(move || unsafe {
+        let before = dialogs();
         let _ = OleInitialize(None);
         let show = || -> Result<()> {
             let data: IDataObject = array(&paths)?.BindToHandler(None, &BHID_DataObject)?;
             SHMultiFileProperties(&data, 0)
         };
         if show().is_ok() {
-            // The sheet runs on a thread of its own inside the shell.
-            let end = std::time::Instant::now() + std::time::Duration::from_secs(3600);
+            // The sheet runs on a thread of its own inside the shell. This one waits until
+            // it is closed, and no longer.
+            let start = std::time::Instant::now();
+            let mut mine = HashSet::new();
             let mut m = MSG::default();
-            while std::time::Instant::now() < end {
+            loop {
                 while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
                     let _ = TranslateMessage(&m);
                     DispatchMessageW(&m);
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let now = dialogs();
+                if mine.is_empty() {
+                    mine = now.difference(&before).copied().collect();
+                    if mine.is_empty() && start.elapsed().as_secs() > 60 {
+                        break;
+                    }
+                } else if mine.is_disjoint(&now) {
+                    break;
+                }
             }
         }
         OleUninitialize();
@@ -359,33 +386,56 @@ pub fn shell_children(path: Option<String>) -> Vec<(String, String)> {
 
 /* Dragging out */
 
+/// What a drop in Glide would do now, as the number of the pointer in ole32.dll. 0 is not known.
+pub static SAYS: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
 #[implement(IDropSource)]
-struct Source;
+struct Source {
+    right: bool,
+}
 #[allow(non_snake_case)]
 impl IDropSource_Impl for Source_Impl {
     fn QueryContinueDrag(&self, esc: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
-        if esc.as_bool() {
+        let (mine, other) = if self.right { (MK_RBUTTON.0, MK_LBUTTON.0) } else { (MK_LBUTTON.0, MK_RBUTTON.0) };
+        // The other button calls it off, as in File Explorer.
+        if esc.as_bool() || keys.0 & other != 0 {
             DRAGDROP_S_CANCEL
-        } else if keys.0 & MK_LBUTTON.0 == 0 {
+        } else if keys.0 & mine == 0 {
             DRAGDROP_S_DROP
         } else {
             S_OK
         }
     }
     fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
+        // A page always answers "copy", also where Glide will move.
+        let says = SAYS.load(std::sync::atomic::Ordering::SeqCst);
+        unsafe {
+            let mut at = POINT::default();
+            let _ = GetCursorPos(&mut at);
+            let mut pid = 0;
+            GetWindowThreadProcessId(GetAncestor(WindowFromPoint(at), GA_ROOT), Some(&mut pid));
+            if says != 0 && pid == windows::Win32::System::Threading::GetCurrentProcessId() {
+                let ole = windows::Win32::System::LibraryLoader::GetModuleHandleW(w!("ole32.dll")).unwrap_or_default();
+                if let Ok(c) = LoadCursorW(Some(HINSTANCE(ole.0)), PCWSTR(says as usize as *const u16)) {
+                    SetCursor(Some(c));
+                    return S_OK;
+                }
+            }
+        }
         DRAGDROP_S_USEDEFAULTCURSORS
     }
 }
 
 /// Starts a system drag. Must run on the window's own thread; returns on drop.
-pub fn drag(paths: &[PathBuf]) {
+pub fn drag(paths: &[PathBuf], right: bool) {
+    SAYS.store(0, std::sync::atomic::Ordering::SeqCst);
     unsafe {
         let go = || -> Result<()> {
             let data: IDataObject = array(paths)?.BindToHandler(None, &BHID_DataObject)?;
             if let Ok(h) = CoCreateInstance::<_, IDragSourceHelper>(&CLSID_DragDropHelper, None, CLSCTX_ALL) {
                 let _ = h.InitializeFromWindow(None, None, &data);
             }
-            let src: IDropSource = Source.into();
+            let src: IDropSource = Source { right }.into();
             let mut e = DROPEFFECT_NONE;
             DoDragDrop(&data, &src, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &mut e).ok()
         };
@@ -394,6 +444,17 @@ pub fn drag(paths: &[PathBuf]) {
 }
 
 /* Icons and shell pictures */
+
+/// The picture of a file, only if Windows has it already.
+pub fn render_kept(path: &str, size: i32) -> Option<Vec<u8>> {
+    unsafe {
+        let f: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(z(Path::new(path)).as_ptr()), None).ok()?;
+        let bmp = f.GetImage(SIZE { cx: size, cy: size }, SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY).ok()?;
+        let r = bitmap(bmp);
+        let _ = DeleteObject(bmp.into());
+        r
+    }
+}
 
 pub fn render(path: &str, size: i32, icon: bool) -> Option<Vec<u8>> {
     unsafe {

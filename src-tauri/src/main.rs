@@ -4,6 +4,7 @@ mod catch;
 mod ai_tools;
 mod clip;
 mod code;
+mod drives;
 mod edit;
 mod erase;
 mod heal;
@@ -645,10 +646,10 @@ fn main() {
         })
         .manage(App::default())
         .invoke_handler(tauri::generate_handler![grow::growth, clip_seq, clip_plain, ssh::ssh_answer, ssh::ssh_hosts, ssh::ssh_list, ssh::ssh_make, ssh::ssh_rename, ssh::ssh_clash, ssh::ssh_get, ssh::ssh_take, ssh::ssh_edited, ssh::ssh_save, ssh::ssh_put, ssh::ssh_delete, git::git_state, git::stat, git::git_diff, git::build_folders, term::term_shells, term::term_open, term::term_write, term::term_size, term::term_close, photos::similar, photos::photo_words, photos::photo_state, history::versions, history::version_look, history::version_back, history::lost, history::history_state, unfinished::unfinished, unfinished::unfinished_end, load, start, act, failures, clear, reveal, save_settings, hide, take_sent, clip::clips, clip::clip_text, clip::clip_picture, clip::clip_pin, clip::clip_edit, clip::clip_forget, clip::clip_pause, clip::clip_show, catch::bar_go, ai::ai_state, ai::ai_refresh, ai::ai_connect, ai::ai_forget, ai::ai_choose, ai::ai_send, ai::ai_answer, ai::ai_stop, ai::ai_end, history::version_drop, history::version_text, history::history_clear, history::history_files, ai::ai_undo, ai::ai_keep, ai::ai_chats, ai::ai_open, ai::ai_drop, clip::clip_use, clip::clip_target, tray::tray_pick, clip_read, clip_write,
-            files::files_ready, files::window_new, files::view_open, files::view_take, files::take_open, files::take_reveal, share::share_start, share::share_open, share::share_state, share::share_stop, files::show_copier, files::list, files::places, files::search, files::folder_sizes, files::peek,
+            files::files_ready, files::window_new, files::view_open, files::view_take, files::take_open, files::take_reveal, share::share_start, share::share_open, share::share_state, share::share_stop, files::show_copier, files::list, files::places, files::search, files::search_end, files::folder_sizes, files::peek,
             files::watch, files::create, files::rename, files::delete, files::undo, files::bin_list, files::bin_restore, files::bin_empty,
             files::bin_delete, files::open_path, files::terminal, files::properties, files::menu_open, files::menu_sub, files::menu_run, files::menu_close, files::make_shortcut, files::elevated,
-            files::is_film, files::made, files::clip_save, files::eject, files::drag_out, files::modifiers, files::same_drive, files::archive,
+            files::is_film, files::made, files::clip_save, files::what_is, drives::eject, drives::drive_unlock, drives::drive_rename, files::drag_out, files::modifiers, files::drag_says, files::same_drive, files::archive,
             tools::sheet, tools::archive_list, tools::warm, tools::largest, tools::recent, tools::duplicates, tools::checksums, tools::lockers,
             tools::convert, tools::into_folder, tools::network, tools::map_drive,
             find::grep, code::text_open, code::text_save, code::live_put, code::live_drop, edit::hold, edit::file_time, edit::save_file, lock::key_of, lock::key_keep, pack::pack_unlocked, pack::pack_locked, lock::unlock, lock::readable, lock::without_password, lock::is_locked, lock::pdf_protect, lock::zip_locked, pack::pack_list, pack::pack_take, pack::pack_extract, sync::compare, sync::sync_run,
@@ -658,6 +659,7 @@ fn main() {
         .on_window_event(|w, e| {
             if matches!(e, WindowEvent::Destroyed) {
                 term::leave(w.label());
+                files::unwatch_window(w.app_handle(), w.label());
             }
             if matches!(e, WindowEvent::Focused(false)) && w.label() == "tray" {
                 let _ = w.hide();
@@ -711,6 +713,7 @@ fn main() {
             *st.settings.lock().unwrap() = settings.clone();
 
             if let Ok(d) = app.path().app_local_data_dir() {
+                st.index.keep_in(d.join("index"));
                 thumbs::init(d.join("thumbs"));
                 ai::start(d.join("ai"));
                 photos::start(&h, d.join("photo words.json"), settings.photo_words);
@@ -742,6 +745,7 @@ fn main() {
                 let _ = settings.open_folders.then(|| shell::register_folders(true));
             }
             shell::set_hook(settings.is_default, settings.open_folders, keys, settings.space);
+            drives::start(&h);
             files::warm(&h);
             // GLIDE_CATCH lets a test copy do it without taking over the folders of Windows.
             catch::set(&h, settings.open_folders || std::env::var_os("GLIDE_CATCH").is_some(), settings.dock);
@@ -749,13 +753,7 @@ fn main() {
             tidy::watch(&h);
             std::thread::spawn(pack::tidy);
             let ix = st.index.clone();
-            let quiet = std::env::args().any(|a| a == "--hidden");
-            std::thread::spawn(move || {
-                // Stay out of the way while Windows is still signing in.
-                std::thread::sleep(Duration::from_secs(if quiet { 20 } else { 0 }));
-                ix.sync_drives();
-            });
-
+            std::thread::spawn(move || ix.sync_drives());
 
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())

@@ -240,9 +240,9 @@ pub fn space_down() -> bool {
     SPACE_DOWN.load(SeqCst) || unsafe { held(VK_SPACE) }
 }
 
-/// Ctrl and Shift right now.
-pub fn modifiers() -> (bool, bool) {
-    unsafe { (held(VK_CONTROL), held(VK_SHIFT)) }
+/// Ctrl, Shift, Alt and the right mouse button right now.
+pub fn modifiers() -> (bool, bool, bool, bool) {
+    unsafe { (held(VK_CONTROL), held(VK_SHIFT), held(VK_MENU), held(VK_RBUTTON)) }
 }
 
 unsafe fn held(k: VIRTUAL_KEY) -> bool {
@@ -369,32 +369,6 @@ fn selection(top: HWND) -> Option<Vec<PathBuf>> {
         let a: IShellItemArray = v.Items(SVGIO_SELECTION).ok()?;
         crate::ops::items_of(&a).filter(|v| !v.is_empty())
     }
-}
-
-/// Name, root, total, free, and whether it can be unplugged.
-pub fn drives() -> Vec<(String, String, u64, u64, bool)> {
-    let mask = unsafe { GetLogicalDrives() };
-    (0..26u8)
-        .filter(|i| mask & (1 << i) != 0)
-        .filter_map(|i| unsafe {
-            let root = format!("{}:\\", (b'A' + i) as char);
-            let z: Vec<u16> = root.encode_utf16().chain([0]).collect();
-            let p = PCWSTR(z.as_ptr());
-            let (mut free, mut total) = (0, 0);
-            GetDiskFreeSpaceExW(p, Some(&mut free), Some(&mut total), None).ok()?;
-            let mut n = [0u16; 64];
-            let _ = GetVolumeInformationW(p, Some(&mut n), None, None, None, None);
-            let label = String::from_utf16_lossy(&n[..n.iter().position(|&c| c == 0).unwrap_or(0)]);
-            let kind = GetDriveTypeW(p);
-            let name = match (label.is_empty(), kind) {
-                (false, _) => label,
-                (_, 2) => "USB drive".into(),
-                (_, 4) => "Network drive".into(),
-                _ => "Local Disk".into(),
-            };
-            Some((format!("{name} ({})", &root[..2]), root, total, free, kind == 2))
-        })
-        .collect()
 }
 
 /// The full form of a path that may hold short names such as `LENOVO~1`.
@@ -609,39 +583,6 @@ pub fn press_paste(h: HWND) {
             }
         }
         press(&[(VK_V, false), (VK_V, true), (VK_CONTROL, true)]);
-    }
-}
-
-/// Makes a USB drive safe to unplug. Fails while anything on it is open.
-pub fn eject(root: &Path) -> Result<(), String> {
-    use windows::Win32::Storage::FileSystem::{CreateFileW, FlushFileBuffers, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
-    use windows::Win32::System::IO::DeviceIoControl;
-    const LOCK: u32 = 0x0009_0018;
-    const DISMOUNT: u32 = 0x0009_0020;
-    const REMOVAL: u32 = 0x002D_4804;
-    const EJECT: u32 = 0x002D_4808;
-    let letter = root.to_string_lossy().chars().next().filter(|c| c.is_ascii_alphabetic()).ok_or("This isn't a drive")?;
-    unsafe {
-        let name = crate::ops::z(Path::new(&format!(r"\\.\{letter}:")));
-        let h = CreateFileW(windows::core::PCWSTR(name.as_ptr()), 0xC000_0000, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, Default::default(), None).map_err(|e| e.message())?;
-        let _ = FlushFileBuffers(h);
-        let go = |code: u32, data: Option<u8>| {
-            let mut got = 0u32;
-            DeviceIoControl(h, code, data.as_ref().map(|d| d as *const u8 as *const c_void), data.is_some() as u32, None, 0, Some(&mut got), None)
-        };
-        let locked = (0..10).any(|i| {
-            if i > 0 {
-                std::thread::sleep(Duration::from_millis(150));
-            }
-            go(LOCK, None).is_ok()
-        });
-        let r = if !locked {
-            Err("Something on this drive is still in use. Close it and try again".to_string())
-        } else {
-            go(DISMOUNT, None).and_then(|_| go(REMOVAL, Some(0))).and_then(|_| go(EJECT, None)).map_err(|e| e.message())
-        };
-        let _ = CloseHandle(h);
-        r
     }
 }
 

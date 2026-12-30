@@ -338,6 +338,12 @@ pub fn grep(app: AppHandle, win: WebviewWindow, id: u32, query: String, scope: O
                 let mut buf = Vec::new();
                 while !stale() && !full.load(SeqCst) {
                     let Some(h) = files.get(next.fetch_add(1, SeqCst)) else { break };
+                    // Looking inside would download it.
+                    if crate::photos::away(Path::new(&h.path)) {
+                        skipped.fetch_add(1, SeqCst);
+                        searched.fetch_add(1, SeqCst);
+                        continue;
+                    }
                     let low = h.path.to_ascii_lowercase();
                     let e = ext(low.as_bytes());
                     let hit = if is(PLAIN, e) {

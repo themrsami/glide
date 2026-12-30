@@ -29,9 +29,10 @@ const DIR = 1, HIDDEN = 2, SYSTEM = 8, FILM = 32;
 
 export interface Item { name: string; path: string; size: number; time: number; flags: number; dir: boolean; bin?: string; film?: boolean; set?: string; snip?: [string, string, string]; line?: number; note?: string; best?: boolean; mark?: string; plus?: boolean }
 interface Listing { path: string; names: string[]; sizes: number[]; times: number[]; flags: number[]; writable: boolean }
-interface Found { paths: string[]; sizes: number[]; times: number[]; flags: number[]; total: number; micros: number; indexing: boolean; indexed: number }
+interface Found { paths: string[]; sizes: number[]; times: number[]; flags: number[]; total: number; micros: number; indexing: boolean; indexed: number; live: boolean }
 interface Place { name: string; path: string; icon: string }
-interface Drive { name: string; path: string; total: number; free: number; removable: boolean }
+interface Drive { name: string; path: string; total: number; free: number; removable: boolean; kind: "fixed" | "usb" | "net" | "disc"; state: "" | "locked" | "empty" | "slow" | "off" }
+const STATE = { "": "", locked: "Locked with BitLocker", empty: "No disc", slow: "Not answering yet", off: "Not connected" };
 
 export const join = (d: string, n: string) => (d.endsWith("\\") ? d + n : `${d}\\${n}`);
 export const real = (p: string) => !p.startsWith("glide:");
@@ -242,6 +243,18 @@ export class Pane {
       const i = this.at(e.target);
       if (i >= 0 && !this.sel.has(this.view[i].path)) this.pick(i);
       else if (i < 0) this.choose([]);
+      // Dragged with the right button, the drop asks what to do.
+      if (i >= 0 && !this.view[i].bin && !isZip(this.path) && !isSsh(this.path) && this.path !== NET) {
+        const move = (m: PointerEvent) => {
+          if (Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) < 8) return;
+          stop();
+          closeWindows();
+          call("drag_out", { paths: this.selected.map((s) => s.path), right: true });
+        };
+        const stop = () => (removeEventListener("pointermove", move), removeEventListener("pointerup", stop));
+        addEventListener("pointermove", move);
+        addEventListener("pointerup", stop);
+      }
       if (this.path !== BIN && this.path !== NET && !isZip(this.path) && !isSsh(this.path) && (real(this.path) || i >= 0)) askWindows(this);
     });
     this.scroll.addEventListener("dblclick", (e) => {
@@ -443,6 +456,7 @@ export class Pane {
   async search(stay = false) {
     if (!this.query.trim()) {
       if (this.dug) invoke("grep", { id: 0, query: "", scope: null });
+      if (this.found?.live) invoke("search_end");
       this.found = this.dug = null;
       this.query = "";
       return this.go(this.path, "stay");
@@ -758,7 +772,7 @@ export class Pane {
         return;
       }
       if (!this.found) return;
-      say("Nothing found", this.found.indexing ? "Still reading your drives. Results appear as they come in" : this.everywhere ? "" : "Only this folder was searched");
+      say(this.found.live && this.found.indexing ? "Searching" : "Nothing found", this.found.live ? (this.found.indexing ? "This place has no index, so its folders are read one by one. Results appear as they come in" : "") : this.found.indexing ? "Still reading your drives. Results appear as they come in" : this.everywhere ? "" : "Only this folder was searched");
       if (!this.everywhere && real(this.path)) n.append(button("Search the whole PC", "btn", () => ((this.everywhere = true), this.search())));
     } else if (this.all.length) say("Only hidden items here", "Press Ctrl+H to show them");
     else if (nothing(this.path)) say(...nothing(this.path)!);
@@ -1223,10 +1237,28 @@ const watchAll = () => invoke("watch", { paths: [...new Set(tabs.flatMap((t) => 
 
 /* Everything around the panes */
 
+/** What the tabs and the address bar were last drawn for. Selecting changes neither. */
+let [tabsKey, crumbsKey, titled] = ["", "", ""];
+const tabIds = new WeakMap<Tab, number>();
+let nextTab = 0;
+const tabId = (t: Tab) => tabIds.get(t) ?? (tabIds.set(t, ++nextTab), nextTab);
 function chrome() {
   const p = pane();
   $("panes").classList.toggle("split", tab.panes.length > 1);
   tab.panes.forEach((x) => x.root.classList.toggle("active", x === p));
+  const names = drives.map((d) => d.name).join();
+  const key = JSON.stringify([tabId(tab), names, tabs.map((t) => [tabId(t), !!t.pinned, t.active, t.panes.map((x) => x.path)])]);
+  if (key !== tabsKey) (tabsKey = key), drawTabs();
+  $<HTMLButtonElement>("back").disabled = !p.back.length;
+  $<HTMLButtonElement>("fwd").disabled = !p.fwd.length;
+  $<HTMLButtonElement>("up").disabled = !real(p.path) && !above(p.path);
+  const now = title(p.path);
+  if (now !== titled) win.setTitle((titled = now));
+  const where_ = `${p.path}|${$("address").clientWidth}|${names}|${prefs.hidden}`;
+  if (where_ !== crumbsKey) (crumbsKey = where_), drawCrumbs(p);
+  drawRest(p);
+}
+function drawTabs() {
   $("tabs").replaceChildren(
     ...tabs.map((t) => {
       const e = el("div", t.pinned ? "tab held" : "tab");
@@ -1262,11 +1294,8 @@ function chrome() {
       return e;
     }),
   );
-  $<HTMLButtonElement>("back").disabled = !p.back.length;
-  $<HTMLButtonElement>("fwd").disabled = !p.fwd.length;
-  $<HTMLButtonElement>("up").disabled = !real(p.path) && !above(p.path);
-  win.setTitle(title(p.path));
-
+}
+function drawCrumbs(p: Pane) {
   // The arrow between two folders lists their neighbours.
   const sep = (dir: string | null, here: string | null) => {
     const b = button("", "crumb-sep", async () => {
@@ -1303,7 +1332,8 @@ function chrome() {
   const inPc = real(p.path) || isZip(p.path) || isSsh(p.path);
   crumbs.unshift(button(title(inPc ? HOME : p.path), "crumb", () => pane().go(inPc ? HOME : p.path)));
   $("crumbs").replaceChildren(...crumbs);
-
+}
+function drawRest(p: Pane) {
   const q = $<HTMLInputElement>("query");
   if (document.activeElement !== q) q.value = p.query;
   const where = real(p.path) && !p.everywhere ? title(p.path) : "the whole PC";
@@ -1329,7 +1359,7 @@ function chrome() {
     ? p.found ? `${num.format(p.found.total)} found in ${p.found.micros < 1000 ? "under 1" : Math.round(p.found.micros / 1000)} ms` : ""
     : p.path === HOME || p.path.startsWith(MAP) ? "" : s.length ? `${num.format(s.length)} of ${nItems(p.view.length)} selected${total ? `, ${size(total)}` : ""}` : nItems(p.view.length);
   const d = drives.find((x) => x.path[0] === p.path[0]?.toUpperCase() && real(p.path));
-  $("status2").textContent = p.dug ? digStatus(p.dug)[1] : p.found?.indexing ? `Reading your drives, ${num.format(p.found.indexed)} items so far` : d ? `${size(d.free)} free` : "";
+  $("status2").textContent = p.dug ? digStatus(p.dug)[1] : p.found?.live ? (p.found.indexing ? "Reading folders" : "") : p.found?.indexing ? `Reading your drives, ${num.format(p.found.indexed)} items so far` : d ? `${size(d.free)} free` : "";
   gitBar();
   drawSide();
   look();
@@ -1338,14 +1368,25 @@ function chrome() {
 let places: Place[] = [];
 let drives: Drive[] = [];
 async function loadPlaces() {
-  const was = JSON.stringify(drives);
+  const was = drives;
   [places, drives] = await invoke<[Place[], Drive[]]>("places");
-  if (was !== JSON.stringify(drives)) {
-    drawSide(true);
-    tab.panes.forEach((p) => p.path === HOME && p.layout());
-    chrome();
-  }
+  if (JSON.stringify(was) === JSON.stringify(drives)) return;
+  drawSide(true);
+  tab.panes.forEach((p) => p.path === HOME && p.layout());
+  chrome();
+  if (!ready) return;
+  // Folders on a drive that left say so, and are read again when it is back.
+  const ok = (l: Drive[]) => new Set(l.filter((d) => !d.state).map((d) => d.path[0]));
+  const [a, b] = [ok(was), ok(drives)];
+  const turned = [...new Set([...a, ...b])].filter((c) => a.has(c) !== b.has(c));
+  if (turned.length) every((p) => turned.includes(p.path[0]?.toUpperCase()) && real(p.path) && p.path[1] === ":" && renaming?.pane !== p && p.refresh());
+  const came = drives.find((d) => d.removable && !d.state && !was.some((w) => w.path === d.path));
+  if (came && was.length && document.hasFocus()) toast(`${came.name} is connected`, ["Open", () => newTab(came.path)]);
 }
+listen("drives", async () => {
+  await loadPlaces();
+  if (ready) watchAll();
+});
 let sideKey = "";
 function drawSide(force = false) {
   const here = pane().path;
@@ -1356,30 +1397,16 @@ function drawSide(force = false) {
   const low = here.toLowerCase();
   const inside = (p: string) => low !== p.toLowerCase() && low.startsWith(p.toLowerCase().replace(/\\*$/, "\\"));
   const near = real(here) ? [...places.map((p) => p.path), ...prefs.pins, ...drives.map((d) => d.path)].filter(inside).sort((a, b) => b.length - a.length)[0] : "";
-  const add = (name: string, path: string, glyph: string, extra?: HTMLElement) => {
-    const b = button("", `place${path === here || (isSsh(path) && here.startsWith(path)) ? " here" : path === near ? " near" : ""}`, () => pane().go(path));
-    if (real(path)) b.dataset.drop = path;
+  const add = (name: string, path: string, glyph: string, extra?: HTMLElement, go: () => unknown = () => pane().go(path)) => {
+    const b = button("", `place${path === here || (isSsh(path) && here.startsWith(path)) ? " here" : path === near ? " near" : ""}`, go);
+    if (real(path) || path === BIN) b.dataset.drop = path;
     b.innerHTML = GLYPH[glyph];
     const t = el("span");
     t.append(el("div", "cut", name));
     if (extra) t.append(extra);
     b.append(t);
     b.onauxclick = (e) => e.button === 1 && newTab(path, false);
-    b.oncontextmenu = (e) => {
-      e.preventDefault();
-      const pinned = prefs.pins.includes(path);
-      const extra = path === NET ? ([null, ["Map network drive", "", () => call("map_drive", { connect: true })], ["Disconnect network drive", "", () => call("map_drive", { connect: false })], ["Connect to a server (SSH)", "", ssh.connect]] as Entry[]) : isSsh(path) ? ssh.serverMenu(path) : [];
-      const win32 = real(path) ? windowsEntries([path], null) : Promise.resolve([]);
-      menu(e.clientX, e.clientY, [
-        ["Open in new tab", "", () => newTab(path)],
-        ["Open in new window", "", () => call("window_new", { path })],
-        ...(pinned ? ([null, ["Unpin", "", () => pin(path)]] as Entry[]) : []),
-        ...extra,
-        ...(drives.some((d) => d.path === path && d.removable) ? ([null, ["Eject", "", () => eject(path)]] as Entry[]) : []),
-        ...(drives.some((d) => d.path === path) ? ([null, ["What grew lately", "", () => newTab(GREW + path)]] as Entry[]) : []),
-        ...(real(path) ? ([null, ["Largest files", "", () => newTab(BIG + path)], ["Find duplicates", "", () => newTab(DUP + path)], ...folderTools(path), ["Windows options", "", () => {}, false, { sub: () => win32 }], null, ["Properties", "", () => call("properties", { paths: [path] })]] as Entry[]) : []),
-      ], closeWindows);
-    };
+    b.oncontextmenu = (e) => (e.preventDefault(), placeMenu(e, path));
     return b;
   };
   /** An entry that is not a place to go to. */
@@ -1403,11 +1430,13 @@ function drawSide(force = false) {
     ...(prefs.searches.length ? [el("div", "label", "Searches"), ...prefs.searches.map((s: Search) => other(s.name, "find", () => runSearch(s), () => searchMenu(s), pane().query === s.query && pane().inside === s.inside))] : []),
     el("div", "label", "Drives"),
     ...drives.map((d) => {
-      const u = el("div", `use${d.free / d.total < 0.08 ? " full" : ""}`);
-      const i = el("i");
-      i.style.width = `${d.total ? (1 - d.free / d.total) * 100 : 0}%`;
-      u.append(i);
-      const b = add(d.name, d.path, d.removable ? "usb" : "drive", u);
+      const u = d.state ? el("div", "dim cut", STATE[d.state]) : el("div", `use${d.free / d.total < 0.08 ? " full" : ""}`);
+      if (!d.state) {
+        const i = el("i");
+        i.style.width = `${d.total ? (1 - d.free / d.total) * 100 : 0}%`;
+        u.append(i);
+      }
+      const b = add(d.name, d.path, d.kind === "net" ? "net" : d.removable ? "usb" : "drive", u, () => openDrive(d));
       if (d.removable) {
         const out = el("i", "eject");
         out.innerHTML = '<svg viewBox="0 0 16 16"><path d="M8 3 3.500 9h9zM3.500 12.500h9"/></svg>';
@@ -1423,6 +1452,47 @@ function drawSide(force = false) {
     add("Recycle Bin", BIN, "bin"),
   );
 }
+/** The menu of a place in the sidebar, and of a drive or folder on the home page. */
+function placeMenu(e: MouseEvent, path: string) {
+  const pinned = prefs.pins.includes(path);
+  const d = drives.find((d) => d.path === path);
+  const extra = path === NET ? ([null, ["Map network drive", "", () => call("map_drive", { connect: true })], ["Disconnect network drive", "", () => call("map_drive", { connect: false })], ["Connect to a server (SSH)", "", ssh.connect]] as Entry[]) : isSsh(path) ? ssh.serverMenu(path) : path === BIN ? ([null, ["Empty Recycle Bin", "", emptyBin]] as Entry[]) : [];
+  // A drive that does not answer would hold up its menu too.
+  const win32 = real(path) && !(d?.state && d.kind === "net") ? windowsEntries([path], null).catch(() => []) : Promise.resolve([]);
+  menu(e.clientX, e.clientY, [
+    ["Open", "", () => (d ? openDrive(d) : pane().go(path))],
+    ["Open in new tab", "", () => newTab(path)],
+    ["Open in new window", "", () => call("window_new", { path })],
+    ...(pinned ? ([null, ["Unpin", "", () => pin(path)]] as Entry[]) : []),
+    ...extra,
+    ...(d ? ([null, ...(d.removable ? ([["Eject", "", () => eject(path)]] as Entry[]) : []), ...(d.kind === "net" ? ([["Disconnect network drive", "", () => call("map_drive", { connect: false })]] as Entry[]) : [["Rename drive", "", () => renameDrive(d), !!d.state] as Entry]), ["What grew lately", "", () => newTab(GREW + path)]] as Entry[]) : []),
+    ...(real(path) ? ([null, ["Largest files", "", () => newTab(BIG + path)], ["Find duplicates", "", () => newTab(DUP + path)], ...folderTools(path), ["Windows options", "", () => {}, false, { sub: () => win32 }], null, ["Properties", "", () => call("properties", { paths: [path] })]] as Entry[]) : []),
+  ], closeWindows);
+}
+function openDrive(d: Drive) {
+  if (d.state === "locked") return void call("drive_unlock", { path: d.path }).catch(() => {});
+  return pane().go(d.path);
+}
+async function renameDrive(d: Drive) {
+  const was = d.name.replace(/ \([A-Z]:\)$/, "");
+  const name = await askText(`Rename ${d.name}`, "Name", was);
+  if (name !== null && name !== was) call("drive_rename", { path: d.path, name }).catch(() => {});
+}
+/** Like `ask`, but the answer may be empty. */
+const askText = (head: string, label: string, v: string) =>
+  dialog<string>((box, done) => {
+    const l = el("label", "", label);
+    const i = el("input") as HTMLInputElement;
+    i.value = v;
+    i.spellcheck = false;
+    i.onkeydown = (e) => void (e.key === "Enter" && done(i.value.trim()));
+    l.append(i);
+    const row = el("div", "row");
+    row.append(button("Cancel", "btn", () => done(null)), button("Rename", "btn primary", () => done(i.value.trim())));
+    box.append(el("h2", "", head), l, row);
+    setTimeout(() => i.select());
+    return i;
+  });
 function pin(p: string) {
   prefs.pins = prefs.pins.includes(p) ? prefs.pins.filter((x: string) => x !== p) : [...prefs.pins, p];
   save();
@@ -1434,18 +1504,23 @@ function homeView() {
   h.tabIndex = -1;
   const list = el("div", "drives");
   for (const d of drives) {
-    const b = button("", "drive", () => pane().go(d.path));
+    const b = button("", "drive", () => openDrive(d));
+    b.dataset.drop = d.path;
+    b.oncontextmenu = (e) => (e.preventDefault(), placeMenu(e, d.path));
+    b.onauxclick = (e) => e.button === 1 && newTab(d.path, false);
     const cv = document.createElement("canvas");
-    b.append(el("h2", "cut", d.name), cv, el("div", "dim", `${size(d.free)} free of ${size(d.total)}`));
+    b.append(el("h2", "cut", d.name), cv, el("div", "dim", d.state ? STATE[d.state] : `${size(d.free)} free of ${size(d.total)}`));
     b.querySelector("h2")!.style.margin = "0";
     const f = new Field(cv);
-    requestAnimationFrame(() => requestAnimationFrame(() => f.set(1 - d.free / d.total, 0.75)));
+    requestAnimationFrame(() => requestAnimationFrame(() => f.set(d.total ? 1 - d.free / d.total : 0, 0.75)));
     list.append(b);
   }
   const spots = el("div", "spots");
   for (const p of places.filter((p) => p.icon !== "home")) {
     const b = button("", "spot", () => pane().go(p.path));
     b.dataset.drop = p.path;
+    b.oncontextmenu = (e) => (e.preventDefault(), placeMenu(e, p.path));
+    b.onauxclick = (e) => e.button === 1 && newTab(p.path, false);
     b.innerHTML = GLYPH[p.icon];
     b.append(el("span", "cut", p.name));
     spots.append(b);
@@ -1657,7 +1732,7 @@ async function eject(path: string) {
   const name = drives.find((d) => d.path === path)?.name ?? path;
   // Glide itself must not be the one holding the drive.
   every((p) => p.path.toLowerCase().startsWith(path.toLowerCase()) && p.go(HOME));
-  await invoke("watch", { paths: [] });
+  $("status").textContent = `Taking out ${name}`;
   try {
     await invoke("eject", { path });
     toast(`${name} can be unplugged now`);
@@ -1778,7 +1853,7 @@ async function itemMenu(p: Pane, x: number, y: number) {
     return b;
   });
   menu(x, y, [
-    ["Open", "Enter", () => s.forEach((i) => open(i))],
+    ["Open", "Enter", () => openAll(s)],
     ...(one?.dir ? ([["Open in new tab", "Ctrl+Enter", () => newTab(one.path)], ["Open in new window", "", () => call("window_new", { path: one.path })], ["Open in Terminal", "", () => termIn(one.path)], [prefs.pins.includes(one.path) ? "Unpin from sidebar" : "Pin to sidebar", "", () => pin(one.path)]] as Entry[]) : []),
     ...(one?.dir && !one.bin && !isSsh(one.path) && !isZip(one.path) ? ([["Quick look", "Space", () => view(one, true)]] as Entry[]) : []),
     ...(one && !one.dir ? ([["Quick look", "Space", () => view(one, true)], ...(isZip(one.path) || isSsh(one.path) ? [] : [["Earlier versions", "", () => versions(one)]])] as Entry[]) : []),
@@ -2299,9 +2374,26 @@ $("path").onkeydown = (e) => {
     if (/^(cmd|powershell|wt|terminal)$/i.test(v)) call("terminal", { dir: pane().path });
     else if (ssh.address(v)) pane().go(ssh.address(v)!);
     else if (/^[a-z][a-z+.-]{2,}:/i.test(v)) call("open_path", { path: v, verb: "" });
-    else if (v) pane().go(v);
+    else if (v) goTo(v);
   }
 };
+/** What was typed or pasted: a folder is shown, a file is opened, as in File Explorer. */
+async function goTo(v: string) {
+  const is = await invoke<[string, boolean, number, number] | null>("what_is", { path: v }).catch(() => null);
+  if (!is || is[1]) return pane().go(v);
+  const [path, , size_, time] = is;
+  await showIn(pane(), path);
+  open({ name: base(path), path, size: size_, time, flags: 0, dir: false });
+}
+/** Several folders at once: the first here, the others in tabs beside it. */
+function openAll(items: Item[]) {
+  const dirs = items.filter((i) => i.dir);
+  if (dirs.length < 2) return items.forEach((i) => open(i));
+  items.filter((i) => !i.dir).forEach((i) => open(i));
+  if (isZip(pane().path) || isSsh(pane().path)) return open(dirs[0]);
+  dirs.slice(1).reverse().forEach((i) => newTab(i.path, false));
+  return open(dirs[0]);
+}
 $("address").onclick = (e) => (e.target as HTMLElement).closest("button") || editPath();
 
 let findTimer = 0;
@@ -2338,7 +2430,11 @@ function findInside() {
 getCurrentWindow().listen<Dug>("grep", ({ payload }) => tabs.forEach((t) => t.panes.forEach((p) => p.came(payload))));
 const focusFind = () => ($("query").focus(), $<HTMLInputElement>("query").select());
 // While drives are still being read, keep open searches up to date.
-setInterval(() => pane().found?.indexing && pane().finding && pane().search(), 1500);
+setInterval(() => {
+  const p = pane();
+  // Selection and scroll position stay as they are.
+  if (p.found?.indexing && p.finding && (p.found.live || Date.now() % 1600 < 400)) p.search(true);
+}, 400);
 
 /* Keyboard */
 
@@ -2373,7 +2469,7 @@ const KEYS: Record<string, ((e: KeyboardEvent) => unknown) | undefined> = {
   pageup: move(0, -2), pagedown: move(0, 2), "shift+pageup": move(0, -2), "shift+pagedown": move(0, 2),
   home: (e) => pane().pick(0, e), end: (e) => pane().pick(pane().view.length - 1, e),
   "shift+home": (e) => pane().pick(0, e), "shift+end": (e) => pane().pick(pane().view.length - 1, e),
-  enter: () => pane().selected.forEach((i) => open(i)),
+  enter: () => openAll(pane().selected),
   "ctrl+enter": () => pane().selected.filter((i) => i.dir).forEach((i) => newTab(i.path)),
   "alt+enter": () => real(pane().path) && call("properties", { paths: pane().selected.length ? pane().selected.map((i) => i.path) : [pane().path] }),
   " ": quickLook,
@@ -2443,12 +2539,13 @@ getCurrentWebview().onDragDropEvent(async ({ payload: p }) => {
       hoverTimer = setTimeout(() => tabs[i] && tabs[i] !== tab && showTab(tabs[i]), 550);
     }
   };
-  if (p.type === "leave") return mark(null), hoverShelf(false);
+  if (p.type === "leave") return mark(null), hoverShelf(false), says(null);
   if (p.type !== "drop") hoverShelf(true);
   const under = document.elementFromPoint(p.position.x / devicePixelRatio, p.position.y / devicePixelRatio);
   const onShelf = !!under?.closest("#shelf");
   if (onShelf) {
     mark($("shelf"));
+    says(null);
     if (p.type !== "drop") return;
     mark(null);
     hoverShelf(false);
@@ -2457,20 +2554,73 @@ getCurrentWebview().onDragDropEvent(async ({ payload: p }) => {
   if (p.type === "drop") hoverShelf(false);
   const t = under?.closest<HTMLElement>("[data-drop]") ?? null;
   const inPane = tabs.length ? tab.panes.find((x) => x.root.contains(under)) : undefined;
-  mark(t ?? inPane?.root ?? null);
-  if (p.type !== "drop") return;
-  mark(null);
   const dest = t?.dataset.drop ?? inPane?.path;
+  if (p.type === "enter") dragged = p.paths;
+  if (p.type !== "drop") {
+    mark(dest && (real(dest) || dest === BIN || isSsh(dest)) ? (t ?? inPane?.root ?? null) : null);
+    return says(dest, p.position);
+  }
+  mark(null);
+  const right = wasRight;
+  says(null);
   const paths = p.paths.filter((x) => x !== dest);
   if (dest && isSsh(dest) && paths.length) return ssh.send(paths, dest);
+  if (dest === BIN && paths.length) return binPaths(paths);
   if (!dest || !real(dest) || !paths.length) return;
-  const [ctrl, shift] = await invoke<[boolean, boolean]>("modifiers");
-  if (ctrl && shift) return call("make_shortcut", { paths, dest });
-  const moving = shift || (!ctrl && (await invoke<boolean>("same_drive", { a: paths[0], b: dest })));
+  const how = await dropHow(paths[0], dest);
   // Dropping something back where it came from does nothing.
-  if (moving && paths.every((x) => parent(x).toLowerCase() === dest.toLowerCase())) return;
-  transfer(paths, dest, moving);
+  const back = paths.every((x) => parent(x).toLowerCase() === dest.toLowerCase());
+  if (right) {
+    const usual = (w: string) => (w === how ? { on: true } : undefined);
+    return menu(p.position.x / devicePixelRatio, p.position.y / devicePixelRatio, [
+      ["Copy here", "", () => transfer(paths, dest, false), false, usual("copy")],
+      ["Move here", "", () => transfer(paths, dest, true), back, usual("move")],
+      ["Create shortcuts here", "", () => call("make_shortcut", { paths, dest }).then(() => afterJob()), false, usual("link")],
+      null,
+      ["Cancel", "", () => {}],
+    ]);
+  }
+  if (how === "link") return call("make_shortcut", { paths, dest }).then(() => afterJob());
+  if (how === "move" && back) return;
+  transfer(paths, dest, how === "move");
 });
+type How = "copy" | "move" | "link" | "none";
+async function dropHow(from: string, dest: string): Promise<How> {
+  const [ctrl, shift, alt, right] = await invoke<boolean[]>("modifiers");
+  wasRight = right;
+  if (alt || (ctrl && shift)) return "link";
+  return shift || (!ctrl && (await invoke<boolean>("same_drive", { a: from, b: dest }))) ? "move" : "copy";
+}
+let dragged: string[] = [];
+/** Dragged with the right button. */
+let wasRight = false;
+let saying = 0;
+let said = "";
+/** Says beside the pointer what letting go would do. */
+async function says(dest: string | null | undefined, at?: { x: number; y: number }) {
+  const n = ++saying;
+  let how: How = "none";
+  if (dest === BIN) how = "move";
+  else if (dest && isSsh(dest)) how = "copy";
+  else if (dest && real(dest) && dragged.length) how = await dropHow(dragged[0], dest);
+  if (n !== saying) return;
+  if (how !== said) invoke("drag_says", { what: dest === null ? "" : (said = how) });
+  if (dest === null) said = "", dragged = [], (wasRight = false);
+  let tip = document.getElementById("drop-tip");
+  if (!at || how === "none" || !dest) return void tip?.remove();
+  if (!tip) (tip = el("div", "")), (tip.id = "drop-tip"), document.body.append(tip);
+  tip.textContent = dest === BIN ? "Move to the Recycle Bin" : `${how === "move" ? "Move" : how === "link" ? "Create shortcut in" : "Copy"} ${how === "link" ? "" : "to "}${title(dest)}`;
+  tip.style.translate = `${Math.min(at.x / devicePixelRatio + 18, innerWidth - tip.offsetWidth - 8)}px ${Math.min(at.y / devicePixelRatio + 22, innerHeight - 34)}px`;
+}
+/** Files from anywhere, dropped on the Recycle Bin. */
+async function binPaths(paths: string[]) {
+  const set = new Set(paths.map((x) => x.toLowerCase()));
+  release($("preview"));
+  every((x) => x.drop(set));
+  const id = await call<number>("delete", { paths, permanent: false }).catch(() => 0);
+  if (!id || seen.has(id)) return afterJob(set);
+  leaving.set(id, set);
+}
 
 /* Transfers */
 
@@ -2580,11 +2730,22 @@ $("b-gear").onclick = () => call("show_copier", { settings: true });
 document.addEventListener("contextmenu", (e) => (e.target as HTMLElement).closest("input") || e.preventDefault());
 document.addEventListener("mouseup", (e) => (e.button === 3 ? goBack() : e.button === 4 && goFwd()));
 
-const changeTimers = new Map<string, number>();
-listen<string>("changed", ({ payload: d }) => {
+/** When each folder was last read because of a change, and whether that is due again. */
+const changes = new Map<string, { at: number; due: boolean }>();
+getCurrentWindow().listen<string>("changed", ({ payload: d }) => {
   if (hasTags()) refreshTags();
-  clearTimeout(changeTimers.get(d));
-  changeTimers.set(d, setTimeout(() => tabs.forEach((t) => t.panes.forEach((p) => p.path === d && !p.finding && renaming?.pane !== p && p.refresh())), 130));
+  const c = changes.get(d) ?? { at: 0, due: false };
+  changes.set(d, c);
+  if (c.due) return;
+  c.due = true;
+  // At once, and while changes keep coming about once a second. It never waits for them to end.
+  setTimeout(async () => {
+    c.due = false;
+    const t = performance.now();
+    await Promise.all(tabs.flatMap((t) => t.panes).filter((p) => p.path === d && !p.finding && renaming?.pane !== p).map((p) => p.refresh()));
+    // A folder that takes long to read is read less often.
+    c.at = performance.now() + Math.min(8000, (performance.now() - t) * 4);
+  }, Math.max(30, c.at + 700 - performance.now()));
 });
 let tagTimer = 0;
 /** A rename elsewhere keeps its tag; the list is redrawn only if something changed. */

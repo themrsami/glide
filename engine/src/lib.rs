@@ -9,6 +9,7 @@
 //! It also preserves alternate streams and clones blocks where possible.
 mod check;
 pub mod index;
+pub mod watch;
 mod win;
 
 use std::collections::{HashMap, HashSet, VecDeque};
