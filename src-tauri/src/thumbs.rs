@@ -147,6 +147,10 @@ fn key(path: &str, size: i32) -> Option<PathBuf> {
 }
 
 fn get(path: &str, size: i32, icon: bool) -> Option<Vec<u8>> {
+    if icon && Path::new(path).is_dir() {
+        // Asked only for folders that were given an icon.
+        return ops::render(path, size, true);
+    }
     if icon {
         // Only a logo of its own counts. For the rest Glide draws the icon.
         return if ops::has_logo(path) { ops::render(path, size, true) } else { None };
@@ -154,6 +158,10 @@ fn get(path: &str, size: i32, icon: bool) -> Option<Vec<u8>> {
     let file = key(path, size);
     if let Some(b) = file.as_ref().and_then(|f| std::fs::read(f).ok()) {
         return Some(b);
+    }
+    // Reading a file that is only in the cloud would download all of it. Windows may still have its picture.
+    if crate::photos::away(Path::new(path)) {
+        return ops::render_kept(path, size);
     }
     let out = if is_photo(path) { decode(Path::new(path), size as u32).ok().and_then(|p| p.encode(82)) } else { None };
     let out = out.or_else(|| ops::render(path, size, false))?;

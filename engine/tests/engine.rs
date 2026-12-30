@@ -287,3 +287,39 @@ fn goes_on_with_other_names() {
     assert_eq!(fs::read_dir(t.p("a")).unwrap().count(), 2);
     assert_eq!(j.snapshot().failed, 0);
 }
+
+/// A merge into a folder that exists tells which items are new, and files can be answered one by one.
+#[test]
+fn merge_knows_what_is_new_and_takes_single_answers() {
+    let d = std::env::temp_dir().join(format!("glide-merge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let w = |p: &str, t: &str| {
+        let p = d.join(p);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, t).unwrap();
+    };
+    for n in ["a", "b", "c"] {
+        w(&format!("in/pack/{n}.txt"), "new one");
+        w(&format!("out/pack/{n}.txt"), "old");
+    }
+    w("in/pack/fresh.txt", "x");
+    w("in/pack/sub/deep/x.txt", "x");
+    let job = glide_engine::Job::start(&[d.join("in/pack")], &d.join("out"), glide_engine::Options::default()).unwrap();
+    while job.state() == glide_engine::State::Running {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(job.state(), glide_engine::State::Waiting);
+    let c = job.clashes(10);
+    assert_eq!(c.len(), 3);
+    assert!(c.iter().all(|c| c.from_size == 7 && c.to_size == 3 && c.from_time > 0));
+    let of = |n: &str| c.iter().find(|c| c.from.ends_with(n)).unwrap().from.clone();
+    job.decide_each(vec![(of("a.txt"), glide_engine::Policy::Replace), (of("b.txt"), glide_engine::Policy::KeepBoth)], glide_engine::Policy::Skip);
+    job.wait();
+    let read = |p: &str| std::fs::read_to_string(d.join("out/pack").join(p)).unwrap();
+    assert_eq!((read("a.txt").as_str(), read("b.txt").as_str(), read("b (2).txt").as_str(), read("c.txt").as_str()), ("new one", "old", "new one", "old"));
+    let mut made: Vec<_> = job.made().into_iter().map(|m| m.1.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    made.sort();
+    // Not the replaced file, and of the new folder only its top.
+    assert_eq!(made, ["b (2).txt", "fresh.txt", "sub"]);
+    std::fs::remove_dir_all(&d).unwrap();
+}

@@ -25,7 +25,8 @@ large files the drive itself is the limit, so the gain there is small.
 ## How it works
 
 - `engine/src/lib.rs`: one worker pool lists folders and copies, moves or deletes at the same time. Every copy goes through `CopyFile2`.
-- `engine/src/index.rs`: names, sizes and dates of everything on the local drives, in memory. Built by a parallel walk when Glide starts (about 17 s for 2.5 million items) and kept current from change notifications. No administrator rights needed.
+- `engine/src/index.rs`: names, sizes and dates of everything on the local drives, in memory, each drive by itself. Built by a parallel walk (about 5 s for 2.6 million items), kept on disk between starts and kept current from change notifications. No administrator rights needed.
+- `engine/src/watch.rs`: hears of changes in folders, also when thousands come at once. `src-tauri/src/drives.rs`: drives that come and go, ejecting, names, BitLocker. `device.rs`: phones and cameras, and Windows' Share window. `details.rs`: extra columns, pictures of folders, libraries, what is in the cloud. `select.rs`: other programs asking to show a file.
 - `src-tauri/src/shell.rs`: takes over Ctrl+V, Delete and Win+E.
 - `src-tauri/src/ops.rs`: Recycle Bin, thumbnails, Windows context menu, dragging, administrator prompts.
 - `src-tauri/src/thumbs.rs`: thumbnails. Photos are decoded at reduced size on many cores, kept on disk (600 MB at most), and prepared ahead for the open folder.
@@ -34,6 +35,25 @@ large files the drive itself is the limit, so the gain there is small.
 - `src/more.ts`: the pages and dialogs for those tools. `src/trim.ts`: the trim panel in the player.
 - `src/view.ts`, `src/slides.ts`: built-in viewers.
 - `src/files.ts`: the file manager. `src/main.ts`: the small copier window and settings.
+
+## Views and columns
+
+Eight views: four sizes of icons, List, Details, Tiles and Content (Ctrl+Shift+1 to 8). Glide's List runs across and scrolls down, where File Explorer's runs down and scrolls sideways.
+
+In Details, right-click the headings to add columns: created, dimensions, length, date taken, artist, camera and more. Drag a heading to move it, drag its edge to resize, double-click the edge to fit. The funnel in a heading shows only some items, for example one type or only today's. Search results can be sorted by their headings too; the third click brings the best matches back to the top.
+
+"Boxes to tick" in the View menu puts a box beside each item. Large icons of folders show the photos inside. In OneDrive folders a mark says whether a file is only in the cloud, also here, or always kept here.
+
+## Finding the way
+
+- The small arrow beside a folder in the sidebar shows the folders inside it. Right-click an empty spot there for "Follow the folder shown" and Windows' libraries. Ctrl+Shift+E unfolds the way to the open folder.
+- Pinned folders change places when dragged, and a folder dropped on the word Pinned is pinned.
+- The arrow at the end of the address lists folders seen lately. Right-click Back or Forward to go several steps at once. The start page lists the folders used most.
+- Phones and cameras on a USB cable appear in the sidebar once they are unlocked and set to file transfer. Files can be copied both ways, opened and deleted, but not renamed.
+
+## Copying onto files that exist
+
+"Compare and choose for each" shows both files side by side with size, date and picture, and takes an answer for each. If a drive has too little room, Glide says so before it starts.
 
 ## Search
 
@@ -110,7 +130,10 @@ Explorer's own shortcuts work. Extra ones:
 | Ctrl+K | Run any action or jump to a folder |
 | Ctrl+Y | Redo |
 | Ctrl+I | Ask AI |
-| Ctrl+Shift+1 to 4, 6 | Icon sizes and details. Ctrl+wheel too |
+| Ctrl+Shift+1 to 8 | Views. Ctrl+wheel changes the icon size |
+| Ctrl+arrows, Ctrl+Space | Move without selecting, add or take away the item under the frame |
+| Ctrl+Shift+E | Unfold the sidebar to the open folder |
+| F11 | Full screen |
 | Space | Quick look: hold it, or press it shortly to keep the file open |
 | In a photo: wheel, R, S, F, E | Zoom, rotate, slideshow, full screen, edit |
 | In a video: Space, [ ], comma and period, M, C, L | Play, speed, single frames, mute, subtitles, repeat |

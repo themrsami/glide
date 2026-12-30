@@ -10,6 +10,7 @@ import { lost } from "./past";
 import { GREW, grew, grewBanner } from "./spaces";
 import { above as sshAbove, connect as connectServer, called as sshName, isSsh } from "./ssh";
 import { changes, GIT, MADE, madeBanner } from "./git";
+import { above as devAbove, called as devName, isDev } from "./device";
 
 export const ZIP = "glide:zip|";
 export const CMP = "glide:cmp|";
@@ -29,6 +30,7 @@ export const isReport = (p: string) => p === TEMP || [CMP, EMPTY, TAG, SIM, GIT,
 export function special(p: string): string | null {
   if (isZip(p)) return base(within(p)[1] || within(p)[0]);
   if (isSsh(p)) return sshName(p);
+  if (isDev(p)) return devName(p);
   if (p.startsWith(CMP)) return sides(p).map(title).join(" and ");
   if (p.startsWith(EMPTY)) return `Empty folders in ${title(p.slice(EMPTY.length))}`;
   if (p === TEMP) return "Temporary files";
@@ -43,6 +45,7 @@ export function special(p: string): string | null {
 /** The place one step up, for places that aren't plain folders. */
 export function above(p: string): string | null {
   if (isSsh(p)) return sshAbove(p);
+  if (isDev(p)) return devAbove(p);
   if (isZip(p)) {
     const [zip, inner] = within(p);
     return inner ? `${ZIP}${zip}|${inner.includes("\\") ? inner.slice(0, inner.lastIndexOf("\\")) : ""}` : parent(zip);
@@ -69,6 +72,7 @@ export async function load(path: string, p: Pane, stay: boolean): Promise<Item[]
 }
 export const waitingFor = (p: string) => (isSsh(p) ? "Connecting" : p.startsWith(CMP) ? "Comparing the folders" : p.startsWith(SIM) ? "Looking at the photos" : p.startsWith(MADE) ? "Looking for build folders" : p === TEMP ? "Looking through temporary files" : p.startsWith(EMPTY) ? "Looking for empty folders" : "");
 export function nothing(p: string): [string, string] | null {
+  if (isDev(p)) return ["Nothing in here", "If this is a phone, unlock it and choose file transfer in its USB message"];
   if (isZip(p) || isSsh(p)) return ["Nothing in here", ""];
   if (p.startsWith(CMP)) return ["Both folders are the same", ""];
   if (p.startsWith(EMPTY)) return ["No empty folders here", "Program folders and hidden folders are left out"];
@@ -152,7 +156,7 @@ export async function openCopy(i: Item) {
   shown(await unlocked<string>("without_password", { path: i.path }), i);
 }
 function shown(name: string, i: Item) {
-  toast(`${name} made`, ["Undo", undo]);
+  toast(`${name} made`, ["Undo", () => undo()]);
   const p = pane();
   if (p.path === parent(i.path)) p.go(p.path, "stay", name);
 }
@@ -582,7 +586,7 @@ export function mergePdf(list: Item[]) {
     toast("Merging");
     const p = pane();
     const name = await unlocked<string>("pdf_merge", { paths: order.map((i) => i.path) });
-    toast(`${name} made`, ["Undo", undo]);
+    toast(`${name} made`, ["Undo", () => undo()]);
     if (p.path === parent(order[0].path)) p.go(p.path, "stay", name);
   });
 }
@@ -604,7 +608,7 @@ export async function splitPdf(i: Item) {
   if (wanted === null) return;
   const p = pane();
   const name = await unlocked<string>("pdf_split", { path: i.path, wanted });
-  if (wanted.trim()) toast(`${name} made`, ["Undo", undo]);
+  if (wanted.trim()) toast(`${name} made`, ["Undo", () => undo()]);
   if (p.path === parent(i.path)) p.go(p.path, "stay", name);
 }
 

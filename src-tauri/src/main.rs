@@ -4,6 +4,9 @@ mod catch;
 mod ai_tools;
 mod clip;
 mod code;
+mod details;
+mod device;
+mod drives;
 mod edit;
 mod erase;
 mod heal;
@@ -34,7 +37,7 @@ mod unfinished;
 use glide_engine::{index::Index, Job, Op, Options, Policy, State};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -93,9 +96,14 @@ struct Entry {
     job: Arc<Job>,
     title: String,
     dest: PathBuf,
+    /// The undo step this job will leave behind, if it is known before.
+    step: Option<u64>,
+    /// The newest step there was when the job began.
+    since: u64,
 }
 
 /// One step that Ctrl+Z takes back.
+#[derive(Clone)]
 enum Undo {
     Rename(Vec<(PathBuf, PathBuf)>),
     /// New items, whether created or copied.
@@ -109,8 +117,9 @@ enum Undo {
 #[derive(Default)]
 struct App {
     index: Arc<Index>,
-    undo: Mutex<Vec<Undo>>,
-    redo: Mutex<Vec<Undo>>,
+    /// Each with its number, so a button can take back exactly what it says.
+    undo: Mutex<Vec<(u64, Undo)>>,
+    redo: Mutex<Vec<(u64, Undo)>>,
     /// Folders waiting for a file manager window to open them.
     open: Mutex<Vec<String>>,
     /// Files to select once their folder shows.
@@ -151,6 +160,8 @@ struct View {
     fatal: Option<String>,
     verify: bool,
     checked_bytes: u64,
+    /// What takes this job back, or 0 when nothing does.
+    step: u64,
 }
 
 #[derive(Serialize, Clone)]
@@ -160,8 +171,15 @@ struct Update {
     auto_shown: bool,
 }
 
-fn view(e: &Entry) -> View {
+fn view(e: &Entry, last: Option<u64>) -> View {
     let s = e.job.snapshot();
+    let step = match (e.step, e.job.op()) {
+        _ if s.state != State::Done => 0,
+        (Some(n), Op::Copy | Op::Move) if e.job.made_any() => n,
+        (Some(n), Op::Recycle) if s.done_files > 0 => n,
+        (None, Op::Archive) => last.filter(|&n| n > e.since).unwrap_or(0),
+        _ => 0,
+    };
     View {
         id: e.id,
         title: e.title.clone(),
@@ -195,12 +213,14 @@ fn view(e: &Entry) -> View {
         fatal: s.fatal,
         verify: s.verify,
         checked_bytes: s.checked_bytes,
+        step,
     }
 }
 
 impl App {
     fn update(&self) -> Update {
-        Update { jobs: self.jobs.lock().unwrap().iter().map(view).collect(), auto_shown: self.auto_shown.load(SeqCst) }
+        let last = self.undo.lock().unwrap().last().map(|u| u.0);
+        Update { jobs: self.jobs.lock().unwrap().iter().map(|e| view(e, last)).collect(), auto_shown: self.auto_shown.load(SeqCst) }
     }
 }
 
@@ -218,12 +238,22 @@ fn policy(s: &str) -> Policy {
     }
 }
 
+static STEPS: AtomicU64 = AtomicU64::new(0);
+/// A number for a step that is still to come.
+fn next_step() -> u64 {
+    STEPS.fetch_add(1, SeqCst) + 1
+}
 /// Records a step for Ctrl+Z. Anything new ends the chain of redos.
-fn remember(app: &AppHandle, u: Undo) {
+fn remember(app: &AppHandle, u: Undo) -> u64 {
+    let n = next_step();
+    remember_as(app, n, u);
+    n
+}
+fn remember_as(app: &AppHandle, n: u64, u: Undo) {
     let st = app.state::<App>();
     st.redo.lock().unwrap().clear();
     let mut v = st.undo.lock().unwrap();
-    v.push(u);
+    v.push((n, u));
     if v.len() > 100 {
         v.remove(0);
     }
@@ -244,15 +274,18 @@ fn begin(app: &AppHandle, sources: Vec<PathBuf>, dest: PathBuf, op: Op, undoable
 fn begin_with(app: &AppHandle, sources: Vec<PathBuf>, dest: PathBuf, o: Options, undoable: bool) -> Result<Arc<Job>, String> {
     let op = o.op;
     let job = Job::start(&sources, &dest, o)?;
-    track(app, job.clone(), name_of(&sources), dest.clone());
+    let step = undoable.then(next_step);
+    track_as(app, job.clone(), name_of(&sources), dest.clone(), step);
     unfinished::follow(app, &job, sources, dest);
-    if undoable && !job.created().is_empty() {
+    if let Some(n) = step {
         let (app, job) = (app.clone(), job.clone());
         std::thread::spawn(move || {
             job.wait();
-            let made = job.created().to_vec();
-            let u = if op == Op::Move { Undo::Move(made) } else { Undo::Create(made.into_iter().map(|m| m.1).collect()) };
-            remember(&app, u);
+            let made = job.made();
+            if !made.is_empty() {
+                let u = if op == Op::Move { Undo::Move(made) } else { Undo::Create(made.into_iter().map(|m| m.1).collect()) };
+                remember_as(&app, n, u);
+            }
         });
     }
     Ok(job)
@@ -268,18 +301,21 @@ fn remove(app: &AppHandle, paths: Vec<PathBuf>, permanent: bool) -> (u32, Arc<Jo
     }
     let out = ops::Binned::default();
     let job = ops::recycle(paths, out.clone());
-    let (a, j) = (app.clone(), job.clone());
+    let (a, j, n) = (app.clone(), job.clone(), next_step());
     std::thread::spawn(move || {
         j.wait();
         if !out.lock().unwrap().is_empty() {
-            remember(&a, Undo::Recycle(out));
+            remember_as(&a, n, Undo::Recycle(out));
         }
     });
-    (track(app, job.clone(), title, dest), job)
+    (track_as(app, job.clone(), title, dest, Some(n)), job)
 }
 
 /// Adds a job to the list every window shows.
 fn track(app: &AppHandle, job: Arc<Job>, title: String, dest: PathBuf) -> u32 {
+    track_as(app, job, title, dest, None)
+}
+fn track_as(app: &AppHandle, job: Arc<Job>, title: String, dest: PathBuf, step: Option<u64>) -> u32 {
     let st = app.state::<App>();
     let mut jobs = st.jobs.lock().unwrap();
     // Keep a short history; never drop a job that is still working.
@@ -290,7 +326,7 @@ fn track(app: &AppHandle, job: Arc<Job>, title: String, dest: PathBuf) -> u32 {
         };
     }
     let id = st.next.fetch_add(1, SeqCst) + 1;
-    jobs.push(Entry { id, job, title, dest });
+    jobs.push(Entry { id, job, title, dest, step, since: STEPS.load(SeqCst) });
     st.wake.notify_all();
     id
 }
@@ -407,21 +443,17 @@ fn handle_args(app: &AppHandle, args: &[String]) -> bool {
         if d.ends_with(':') {
             d.push('\\');
         }
-        let p = PathBuf::from(&d);
+        let p = shell::long(Path::new(&d));
+        d = p.to_string_lossy().into_owned();
         if let (true, Some(dir)) = (p.is_file(), p.parent()) {
-            files::open_window(app, Some(dir.to_string_lossy().into_owned()));
-            let _ = app.emit("reveal", &p);
-            app.state::<App>().reveal.lock().unwrap().push(p);
+            files::show_in(app, dir, vec![p.clone()]);
             return true;
         }
         // A program that shows a file opens its folder first and then says which file.
         if p.is_dir() {
             let hwnd = app.get_webview_window("files").or_else(|| app.get_webview_window("main")).and_then(|w| w.hwnd().ok()).map_or(0, |h| h.0 as isize);
             let a = app.clone();
-            select::listen(&p, hwnd, move |f| {
-                let _ = a.emit("reveal", &f);
-                a.state::<App>().reveal.lock().unwrap().push(f);
-            });
+            select::listen(&p, hwnd, move |f| files::point_at(&a, vec![f]));
         }
         files::open_window(app, Some(d));
         return true;
@@ -478,11 +510,52 @@ fn load(app: AppHandle) -> (Update, Settings) {
     (st.update(), s)
 }
 
+/// Bytes needed and bytes free, when a drive has too little room for these.
+fn no_room(app: &AppHandle, sources: &[PathBuf], dest: &Path, moving: bool) -> Option<(u64, u64)> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut free = 0;
+    let at = dest.ancestors().find(|p| p.is_dir())?;
+    unsafe { GetDiskFreeSpaceExW(windows::core::PCWSTR(ops::z(at).as_ptr()), Some(&mut free), None, None) }.ok()?;
+    let ix = app.state::<App>().index.clone();
+    let end = Instant::now() + Duration::from_millis(700);
+    let mut need = 0;
+    for s in sources {
+        // Moving on one drive takes no room.
+        if moving && files::same_drive(s.clone(), dest.to_path_buf()) {
+            continue;
+        }
+        let Ok(m) = s.symlink_metadata() else { continue };
+        if !m.is_dir() {
+            need += m.len();
+        } else if let Some((n, _)) = ix.folder_size(&s.to_string_lossy()) {
+            need += n;
+        } else {
+            let mut open = vec![s.clone()];
+            while let Some(d) = open.pop() {
+                for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                    // Counting must not hold up the copying.
+                    if Instant::now() > end {
+                        return (need > free).then_some((need, free));
+                    }
+                    let Ok(m) = e.metadata() else { continue };
+                    if m.is_dir() { open.push(e.path()) } else { need += m.len() }
+                }
+            }
+        }
+    }
+    (need > free).then_some((need, free))
+}
+
 #[tauri::command(async)]
-fn start(app: AppHandle, sources: Vec<PathBuf>, dest: PathBuf, moving: bool, seq: Option<u32>) -> Result<(), String> {
+fn start(app: AppHandle, sources: Vec<PathBuf>, dest: PathBuf, moving: bool, seq: Option<u32>, sure: Option<bool>) -> Result<(), String> {
     if !shell::writable(&dest) && dest.is_dir() {
         // The caller offers to continue with administrator rights.
         return Err("needs-admin".into());
+    }
+    if sure != Some(true) {
+        if let Some((need, free)) = no_room(&app, &sources, &dest, moving) {
+            return Err(format!("no-room|{need}|{free}"));
+        }
     }
     let job = begin(&app, sources, dest, if moving { Op::Move } else { Op::Copy }, true)?;
     if let (true, Some(seq)) = (moving, seq) {
@@ -491,11 +564,40 @@ fn start(app: AppHandle, sources: Vec<PathBuf>, dest: PathBuf, moving: bool, seq
     Ok(())
 }
 
+fn job_of(app: &AppHandle, id: u32) -> Option<Arc<Job>> {
+    app.state::<App>().jobs.lock().unwrap().iter().find(|e| e.id == id).map(|e| e.job.clone())
+}
+
+/// Two files that want one name, with what is known of both.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Twin {
+    from: String,
+    to: String,
+    from_size: u64,
+    to_size: u64,
+    from_time: i64,
+    to_time: i64,
+}
+#[tauri::command(async)]
+fn clashes(app: AppHandle, id: u32) -> Vec<Twin> {
+    let l = job_of(&app, id).map(|j| j.clashes(3000)).unwrap_or_default();
+    l.into_iter().map(|c| Twin { from: c.from, to: c.to, from_size: c.from_size, to_size: c.to_size, from_time: files::ms(c.from_time), to_time: files::ms(c.to_time) }).collect()
+}
+/// An answer for each of these files, and one for all others.
+#[tauri::command(async)]
+fn act_each(app: AppHandle, id: u32, each: Vec<(String, String)>, rest: String) {
+    let Some(job) = job_of(&app, id) else { return };
+    job.decide_each(each.into_iter().map(|(p, a)| (p, policy(&a))).collect(), policy(&rest));
+    let st = app.state::<App>();
+    let _ = app.emit("jobs", st.update());
+    st.wake.notify_all();
+}
+
 #[tauri::command(async)]
 fn act(app: AppHandle, id: u32, action: String) {
     let st = app.state::<App>();
-    let job = st.jobs.lock().unwrap().iter().find(|e| e.id == id).map(|e| e.job.clone());
-    let Some(job) = job else { return };
+    let Some(job) = job_of(&app, id) else { return };
     match action.as_str() {
         "pause" => job.pause(true),
         "resume" => job.pause(false),
@@ -523,14 +625,18 @@ fn clear(app: AppHandle) {
     let _ = app.emit("jobs", st.update());
 }
 
-#[tauri::command]
-fn reveal(app: AppHandle, id: u32) {
+/// Shows what a job made, in the folder it went to.
+#[tauri::command(async)]
+fn reveal(app: AppHandle, id: u32) -> Result<(), String> {
     let st = app.state::<App>();
-    let dest = st.jobs.lock().unwrap().iter().find(|e| e.id == id).map(|e| e.dest.clone());
-    if let Some(d) = dest {
-        catch::quiet();
-        let _ = std::process::Command::new("explorer.exe").arg(d).spawn();
+    let of = st.jobs.lock().unwrap().iter().find(|e| e.id == id).map(|e| (e.dest.clone(), e.job.clone()));
+    let Some((dest, job)) = of else { return Ok(()) };
+    if !dest.is_dir() {
+        return Err("This folder no longer exists".into());
     }
+    let made = job.made().into_iter().map(|m| m.1).filter(|p| p.parent() == Some(&dest) && p.symlink_metadata().is_ok()).collect();
+    files::show_in(&app, &dest, made);
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -611,11 +717,11 @@ fn main() {
             }));
         })
         .manage(App::default())
-        .invoke_handler(tauri::generate_handler![grow::growth, clip_seq, clip_plain, ssh::ssh_answer, ssh::ssh_hosts, ssh::ssh_list, ssh::ssh_make, ssh::ssh_rename, ssh::ssh_clash, ssh::ssh_get, ssh::ssh_take, ssh::ssh_edited, ssh::ssh_save, ssh::ssh_put, ssh::ssh_delete, git::git_state, git::stat, git::git_diff, git::build_folders, term::term_shells, term::term_open, term::term_write, term::term_size, term::term_close, photos::similar, photos::photo_words, photos::photo_state, history::versions, history::version_look, history::version_back, history::lost, history::history_state, unfinished::unfinished, unfinished::unfinished_end, load, start, act, failures, clear, reveal, save_settings, hide, take_sent, clip::clips, clip::clip_text, clip::clip_picture, clip::clip_pin, clip::clip_edit, clip::clip_forget, clip::clip_pause, clip::clip_show, catch::bar_go, ai::ai_state, ai::ai_refresh, ai::ai_connect, ai::ai_forget, ai::ai_choose, ai::ai_send, ai::ai_answer, ai::ai_stop, ai::ai_end, history::version_drop, history::version_text, history::history_clear, history::history_files, ai::ai_undo, ai::ai_keep, ai::ai_chats, ai::ai_open, ai::ai_drop, clip::clip_use, clip::clip_target, tray::tray_pick, clip_read, clip_write,
-            files::files_ready, files::window_new, files::view_open, files::view_take, files::take_open, files::take_reveal, share::share_start, share::share_open, share::share_state, share::share_stop, files::show_copier, files::list, files::places, files::search, files::folder_sizes, files::peek,
+        .invoke_handler(tauri::generate_handler![grow::growth, clip_seq, clip_plain, ssh::ssh_answer, ssh::ssh_hosts, ssh::ssh_list, ssh::ssh_make, ssh::ssh_rename, ssh::ssh_clash, ssh::ssh_get, ssh::ssh_take, ssh::ssh_edited, ssh::ssh_save, ssh::ssh_put, ssh::ssh_delete, git::git_state, git::stat, git::git_diff, git::build_folders, term::term_shells, term::term_open, term::term_write, term::term_size, term::term_close, photos::similar, photos::photo_words, photos::photo_state, history::versions, history::version_look, history::version_back, history::lost, history::history_state, unfinished::unfinished, unfinished::unfinished_end, load, start, act, clashes, act_each, details::columns, details::folder_face, details::libraries, device::devices, device::device_list, device::device_copy, device::device_delete, device::device_take, device::share_windows, failures, clear, reveal, save_settings, hide, take_sent, clip::clips, clip::clip_text, clip::clip_picture, clip::clip_pin, clip::clip_edit, clip::clip_forget, clip::clip_pause, clip::clip_show, catch::bar_go, ai::ai_state, ai::ai_refresh, ai::ai_connect, ai::ai_forget, ai::ai_choose, ai::ai_send, ai::ai_answer, ai::ai_stop, ai::ai_end, history::version_drop, history::version_text, history::history_clear, history::history_files, ai::ai_undo, ai::ai_keep, ai::ai_chats, ai::ai_open, ai::ai_drop, clip::clip_use, clip::clip_target, tray::tray_pick, clip_read, clip_write,
+            files::files_ready, files::window_new, files::view_open, files::view_take, files::take_open, files::take_reveal, share::share_start, share::share_open, share::share_state, share::share_stop, files::show_copier, files::list, files::places, files::search, files::search_end, files::folder_sizes, files::peek,
             files::watch, files::create, files::rename, files::delete, files::undo, files::bin_list, files::bin_restore, files::bin_empty,
             files::bin_delete, files::open_path, files::terminal, files::properties, files::menu_open, files::menu_sub, files::menu_run, files::menu_close, files::make_shortcut, files::elevated,
-            files::is_film, files::made, files::clip_save, files::eject, files::drag_out, files::modifiers, files::same_drive, files::archive,
+            files::is_film, files::made, files::clip_save, files::what_is, drives::eject, drives::drive_unlock, drives::drive_rename, files::drag_out, files::modifiers, files::drag_says, files::same_drive, files::archive,
             tools::sheet, tools::archive_list, tools::warm, tools::largest, tools::recent, tools::duplicates, tools::checksums, tools::lockers,
             tools::convert, tools::into_folder, tools::network, tools::map_drive,
             find::grep, code::text_open, code::text_save, code::live_put, code::live_drop, edit::hold, edit::file_time, edit::save_file, lock::key_of, lock::key_keep, pack::pack_unlocked, pack::pack_locked, lock::unlock, lock::readable, lock::without_password, lock::is_locked, lock::pdf_protect, lock::zip_locked, pack::pack_list, pack::pack_take, pack::pack_extract, sync::compare, sync::sync_run,
@@ -625,6 +731,10 @@ fn main() {
         .on_window_event(|w, e| {
             if matches!(e, WindowEvent::Destroyed) {
                 term::leave(w.label());
+                files::unwatch_window(w.app_handle(), w.label());
+            }
+            if w.label().starts_with("files") && matches!(e, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+                files::moved(w);
             }
             if matches!(e, WindowEvent::Focused(false)) && w.label() == "tray" {
                 let _ = w.hide();
@@ -678,6 +788,7 @@ fn main() {
             *st.settings.lock().unwrap() = settings.clone();
 
             if let Ok(d) = app.path().app_local_data_dir() {
+                st.index.keep_in(d.join("index"));
                 thumbs::init(d.join("thumbs"));
                 ai::start(d.join("ai"));
                 photos::start(&h, d.join("photo words.json"), settings.photo_words);
@@ -709,20 +820,18 @@ fn main() {
                 let _ = settings.open_folders.then(|| shell::register_folders(true));
             }
             shell::set_hook(settings.is_default, settings.open_folders, keys, settings.space);
+            drives::start(&h);
             files::warm(&h);
             // GLIDE_CATCH lets a test copy do it without taking over the folders of Windows.
             catch::set(&h, settings.open_folders || std::env::var_os("GLIDE_CATCH").is_some(), settings.dock);
             unfinished::look(&h);
             tidy::watch(&h);
-            std::thread::spawn(pack::tidy);
-            let ix = st.index.clone();
-            let quiet = std::env::args().any(|a| a == "--hidden");
-            std::thread::spawn(move || {
-                // Stay out of the way while Windows is still signing in.
-                std::thread::sleep(Duration::from_secs(if quiet { 20 } else { 0 }));
-                ix.sync_drives();
+            std::thread::spawn(|| {
+                pack::tidy();
+                device::tidy();
             });
-
+            let ix = st.index.clone();
+            std::thread::spawn(move || ix.sync_drives());
 
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())

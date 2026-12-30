@@ -152,11 +152,20 @@ function drawStage() {
 
 $("op-copy").onclick = () => ((moving = false), drawStage());
 $("op-move").onclick = () => ((moving = true), drawStage());
+let pressed: string[] | null = null;
 const discard = () => ((staged = []), (cutSeq = null), (moving = false), layout());
 $("stage-x").onclick = discard;
 $("go").onclick = async () => {
   const sources = staged;
-  await call("start", { sources, dest, moving, seq: cutSeq });
+  try {
+    await invoke("start", { sources, dest, moving, seq: cutSeq, sure: pressed === sources });
+  } catch (e) {
+    const [, need, free] = /^no-room\|(\d+)\|(\d+)$/.exec(String(e))?.map(Number) ?? [];
+    if (!need) throw toast(e === "needs-admin" ? "Windows protects this folder. Paste there from Glide's file window, which can ask for permission" : String(e)), e;
+    // Pressed once more, it goes ahead.
+    pressed = sources;
+    return toast(`Not enough room: this takes ${size(need)} and only ${size(free)} is free. Press ${moving ? "Move" : "Copy"} again to try anyway`);
+  }
   localStorage.setItem("recents", JSON.stringify([...new Set([dest, ...recents()])].slice(0, 4)));
   discard();
 };

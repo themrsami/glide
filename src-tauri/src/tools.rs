@@ -168,7 +168,7 @@ pub fn duplicates(app: AppHandle, scope: String) -> Res<Vec<(u64, Vec<String>)>>
 
 fn split(paths: Vec<String>, limit: Option<u64>) -> Vec<Vec<String>> {
     let mut by: HashMap<[u8; 32], Vec<String>> = HashMap::new();
-    for p in paths {
+    for p in paths.into_iter().filter(|p| !crate::photos::away(Path::new(p))) {
         let Ok(f) = std::fs::File::open(&p) else { continue };
         let mut h = blake3::Hasher::new();
         if h.update_reader(f.take(limit.unwrap_or(u64::MAX))).is_ok() {

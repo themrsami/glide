@@ -23,6 +23,8 @@ export interface Job {
   fatal: string | null;
   verify: boolean;
   checkedBytes: number;
+  /** What takes it back, or 0. */
+  step: number;
 }
 export interface Update { jobs: Job[]; autoShown: boolean }
 export interface Settings { isDefault: boolean; openFolders: boolean; taskbar?: boolean | null; policy: string; verify?: boolean; autoClose: boolean; theme: string; accent: string; viewer: boolean; clipboard?: boolean; winV?: boolean; photoWords?: boolean; history?: boolean; historyIn?: string[] | null; historyRoom?: number; dock?: boolean; space?: boolean }
@@ -127,12 +129,14 @@ export class Card {
       <div class="meta dim"><span class="cut now"></span><span class="eta"></span></div>
       <div class="ask" hidden><strong></strong><p class="dim cut"></p><div class="grid">
         <button class="btn" data-a="replace">Replace</button><button class="btn" data-a="skip">Skip</button>
-        <button class="btn" data-a="both">Keep both</button><button class="btn" data-a="newer">Replace if newer</button></div></div>
+        <button class="btn" data-a="both">Keep both</button><button class="btn" data-a="newer">Replace if newer</button>
+        <button class="btn each" data-a="each">Compare and choose for each</button></div></div>
       <div class="job-foot"><span class="dim count"></span><div class="row">
         <button class="btn hold" data-a="pause">Pause</button><button class="btn" data-a="cancel">Cancel</button></div></div>`;
     this.field = new Field(this.root.querySelector("canvas")!);
     this.root.addEventListener("click", (e) => {
       const a = (e.target as HTMLElement).dataset.a;
+      if (a === "each") return void import("./clash").then((c) => c.chooseEach(this.id));
       if (a) call("act", { id: this.id, action: a });
     });
   }

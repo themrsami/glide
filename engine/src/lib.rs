@@ -9,9 +9,10 @@
 //! It also preserves alternate streams and clones blocks where possible.
 mod check;
 pub mod index;
+pub mod watch;
 mod win;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::null;
@@ -70,6 +71,8 @@ pub enum State {
 struct Dir {
     src: Vec<u16>,
     dst: Vec<u16>,
+    /// The target folder was made by this job, so everything in it is new.
+    fresh: bool,
 }
 
 #[derive(Clone)]
@@ -89,6 +92,19 @@ struct DirTask {
     dst: Vec<u16>,
     attrs: u32,
     tag: u32,
+    /// The folder it goes into was made by this job.
+    fresh: bool,
+}
+
+/// Two files that want the same name.
+#[derive(Clone, Debug)]
+pub struct Clash {
+    pub from: String,
+    pub to: String,
+    pub from_size: u64,
+    pub to_size: u64,
+    pub from_time: i64,
+    pub to_time: i64,
 }
 
 enum Task {
@@ -166,6 +182,10 @@ pub struct Job {
     src_dirs: Mutex<Vec<Vec<u16>>>,
     /// Top-level results that did not exist before, for undo: source and target.
     created: Vec<(PathBuf, PathBuf)>,
+    /// New items in folders that existed before. `None` once there are too many to keep.
+    merged: Mutex<Option<Vec<(PathBuf, PathBuf)>>>,
+    /// Answers for single files, by lower-case source.
+    choices: Mutex<HashMap<String, Policy>>,
     current: Mutex<String>,
     fatal: Mutex<Option<String>>,
     /// Active time only: pauses and waiting for an answer do not count.
@@ -322,11 +342,11 @@ impl Job {
             }
             if is_dir {
                 let dst = join(&dst_w, dst_name.as_deref().unwrap_or(&name));
-                tasks.push(Task::Dir(DirTask { src, dst, attrs, tag }));
+                tasks.push(Task::Dir(DirTask { src, dst, attrs, tag, fresh: false }));
             } else {
                 files += 1;
                 bytes += size;
-                let dir = Arc::new(Dir { src: parent_w, dst: dst_w.clone() });
+                let dir = Arc::new(Dir { src: parent_w, dst: dst_w.clone(), fresh: false });
                 tasks.push(task_for(Item { dir, name: name.into(), dst_name, size, attrs, tag, overwrite: false }));
             }
         }
@@ -371,11 +391,11 @@ impl Job {
             let link = std::fs::symlink_metadata(path_of(&src)).is_ok_and(|m| m.file_type().is_symlink());
             let tag = if link { TAG_SYMLINK } else { 0 };
             if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
-                tasks.push(Task::Dir(DirTask { src, dst: vec![], attrs, tag }));
+                tasks.push(Task::Dir(DirTask { src, dst: vec![], attrs, tag, fresh: true }));
             } else {
                 files += 1;
                 bytes += size;
-                let dir = Arc::new(Dir { src: parent, dst: vec![] });
+                let dir = Arc::new(Dir { src: parent, dst: vec![], fresh: true });
                 tasks.push(Task::Files(vec![Item { dir, name: name.into(), dst_name: None, size, attrs, tag, overwrite: false }]));
             }
         }
@@ -429,6 +449,29 @@ impl Job {
         &self.created
     }
 
+    /// Everything that is new because of this job, topmost items only: source and target.
+    pub fn made(&self) -> Vec<(PathBuf, PathBuf)> {
+        let g = self.merged.lock().unwrap();
+        let Some(more) = &*g else { return vec![] };
+        let mut seen = HashSet::new();
+        self.created.iter().chain(more).filter(|m| seen.insert(m.1.clone())).cloned().collect()
+    }
+    /// The same question, without collecting them.
+    pub fn made_any(&self) -> bool {
+        self.merged.lock().unwrap().as_ref().is_some_and(|m| !m.is_empty() || !self.created.is_empty())
+    }
+    /// Notes a new item in a folder that was there before.
+    fn new_item(&self, src: &[u16], dst: &[u16]) {
+        if matches!(self.op, Op::Copy | Op::Move) {
+            let mut g = self.merged.lock().unwrap();
+            match &mut *g {
+                Some(v) if v.len() >= 50_000 => *g = None,
+                Some(v) => v.push((display(src).into(), display(dst).into())),
+                None => {}
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn new(
         op: Op,
@@ -451,6 +494,8 @@ impl Job {
             max_large,
             lane: None,
             created,
+            merged: Mutex::new(Some(vec![])),
+            choices: Default::default(),
             q: Default::default(),
             cv: Condvar::new(),
             policy: AtomicU8::new(policy as u8),
@@ -585,6 +630,27 @@ impl Job {
         let _g = self.gate.lock().unwrap();
         self.policy.store(p as u8, SeqCst);
         self.gate_cv.notify_all();
+    }
+
+    /// Answers for some files on their own, and `rest` for all others.
+    pub fn decide_each(&self, each: Vec<(String, Policy)>, rest: Policy) {
+        self.choices.lock().unwrap().extend(each.into_iter().map(|(p, c)| (p.to_lowercase(), c)));
+        self.decide(rest);
+    }
+
+    /// The files in question, with what both sides look like.
+    pub fn clashes(&self, limit: usize) -> Vec<Clash> {
+        let l: Vec<Item> = self.conflicts.lock().unwrap().iter().take(limit).cloned().collect();
+        let mut z = Vec::new();
+        l.into_iter()
+            .map(|i| {
+                join_z(&mut z, &i.dir.src, &i.name);
+                let (from, a) = (display(&z[..z.len() - 1]), attrs_z(&z));
+                join_z(&mut z, &i.dir.dst, &i.name);
+                let (to, b) = (display(&z[..z.len() - 1]), attrs_z(&z));
+                Clash { from, to, from_size: a.map_or(i.size, |a| a.1), to_size: b.map_or(0, |b| b.1), from_time: a.map_or(0, |a| a.2), to_time: b.map_or(0, |b| b.2) }
+            })
+            .collect()
     }
 
     /// Runs the failed items again. Only valid once the job is done.
@@ -785,6 +851,9 @@ impl Job {
             if unsafe { MoveFileExW(sz.as_ptr(), dz.as_ptr(), 0) } != 0 {
                 self.total_files.fetch_add(1, Relaxed);
                 self.done_files.fetch_add(1, Relaxed);
+                if !t.fresh {
+                    self.new_item(&t.src, &t.dst);
+                }
                 return;
             }
             match last() {
@@ -800,6 +869,9 @@ impl Job {
             match clone_dir_link(&sz, &dz) {
                 Ok(()) => {
                     self.done_files.fetch_add(1, Relaxed);
+                    if !t.fresh {
+                        self.new_item(&t.src, &t.dst);
+                    }
                     if moving {
                         unsafe { RemoveDirectoryW(sz.as_ptr()) };
                     }
@@ -812,14 +884,19 @@ impl Job {
             return;
         }
 
+        let mut fresh = true;
         unsafe {
             if deleting {
             } else if CreateDirectoryW(dz.as_ptr(), null()) == 0 {
+                fresh = t.fresh;
                 let e = last();
                 if !attrs_z(&dz).is_some_and(|a| a.0 & FILE_ATTRIBUTE_DIRECTORY != 0) {
                     return self.fail(&t.src.clone(), e, Task::Dir(t));
                 }
             } else {
+                if !t.fresh {
+                    self.new_item(&t.src, &t.dst);
+                }
                 let keep = t.attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_READONLY);
                 if keep != 0 {
                     SetFileAttributesW(dz.as_ptr(), keep);
@@ -827,13 +904,13 @@ impl Job {
             }
         }
 
-        let dir = Arc::new(Dir { src: t.src.clone(), dst: t.dst.clone() });
+        let dir = Arc::new(Dir { src: t.src.clone(), dst: t.dst.clone(), fresh });
         let (mut dirs, mut batches, mut large) = (Vec::new(), Vec::new(), Vec::new());
         let mut batch = Vec::new();
         let (mut batch_bytes, mut files, mut bytes) = (0u64, 0u64, 0u64);
         let r = list(&t.src, |e| {
             if e.attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
-                dirs.push(DirTask { src: join(&dir.src, &e.name), dst: join(&dir.dst, &e.name), attrs: e.attrs, tag: e.tag });
+                dirs.push(DirTask { src: join(&dir.src, &e.name), dst: join(&dir.dst, &e.name), attrs: e.attrs, tag: e.tag, fresh });
                 return;
             }
             files += 1;
@@ -876,7 +953,11 @@ impl Job {
 
     /// Applies the clash policy. `None` means the file was skipped or parked.
     fn resolve(&self, mut it: Item) -> Option<Item> {
-        match Policy::from(self.policy.load(SeqCst)) {
+        let own = {
+            let mut c = self.choices.lock().unwrap();
+            if c.is_empty() { None } else { c.remove(&display(&join(&it.dir.src, &it.name)).to_lowercase()) }
+        };
+        match own.unwrap_or(Policy::from(self.policy.load(SeqCst))) {
             Policy::Ask => {
                 self.conflicts.lock().unwrap().push(it);
                 return None;
@@ -918,6 +999,9 @@ impl Job {
             match self.transfer(&it, cx) {
                 Ok(()) => {
                     self.done_files.fetch_add(1, Relaxed);
+                    if !it.dir.fresh && !it.overwrite {
+                        self.new_item(&cx.src[..cx.src.len() - 1], &cx.dst[..cx.dst.len() - 1]);
+                    }
                     return;
                 }
                 Err(ERROR_FILE_EXISTS | ERROR_ALREADY_EXISTS) if !it.overwrite => {
@@ -1225,7 +1309,7 @@ mod tests {
     /// A job for one file that writes to a "USB stick" shared through `l`.
     fn job(src: &Path, to: &Path, l: &Arc<AtomicBool>) -> Arc<Job> {
         let size = src.metadata().unwrap().len();
-        let dir = Arc::new(Dir { src: wide(&verbatim(src.parent().unwrap())), dst: wide(&verbatim(to)) });
+        let dir = Arc::new(Dir { src: wide(&verbatim(src.parent().unwrap())), dst: wide(&verbatim(to)), fresh: false });
         let name: Box<[u16]> = wide(Path::new(src.file_name().unwrap())).into();
         let it = Item { dir, name, dst_name: None, size, attrs: FILE_ATTRIBUTE_NORMAL, tag: 0, overwrite: false };
         let mut j = Job::new(Op::Copy, 1, 1, Policy::Ask, 1, size, vec![], vec![]);

@@ -1708,7 +1708,7 @@ dependencies = [
 
 [[package]]
 name = "glide"
-version = "0.17.1"
+version = "0.18.1"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -1733,6 +1733,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "ureq",
  "windows 0.61.3",
+ "windows-collections 0.2.0",
  "windows-core 0.61.2",
  "windows-future 0.2.1",
  "winreg 0.55.0",
@@ -1749,7 +1750,7 @@ dependencies = [
 
 [[package]]
 name = "glide-setup"
-version = "0.17.1"
+version = "0.18.1"
 dependencies = [
  "serde",
  "serde_json",
