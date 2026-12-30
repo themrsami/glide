@@ -152,7 +152,7 @@ export async function openCopy(i: Item) {
   shown(await unlocked<string>("without_password", { path: i.path }), i);
 }
 function shown(name: string, i: Item) {
-  toast(`${name} made`, ["Undo", undo]);
+  toast(`${name} made`, ["Undo", () => undo()]);
   const p = pane();
   if (p.path === parent(i.path)) p.go(p.path, "stay", name);
 }
@@ -582,7 +582,7 @@ export function mergePdf(list: Item[]) {
     toast("Merging");
     const p = pane();
     const name = await unlocked<string>("pdf_merge", { paths: order.map((i) => i.path) });
-    toast(`${name} made`, ["Undo", undo]);
+    toast(`${name} made`, ["Undo", () => undo()]);
     if (p.path === parent(order[0].path)) p.go(p.path, "stay", name);
   });
 }
@@ -604,7 +604,7 @@ export async function splitPdf(i: Item) {
   if (wanted === null) return;
   const p = pane();
   const name = await unlocked<string>("pdf_split", { path: i.path, wanted });
-  if (wanted.trim()) toast(`${name} made`, ["Undo", undo]);
+  if (wanted.trim()) toast(`${name} made`, ["Undo", () => undo()]);
   if (p.path === parent(i.path)) p.go(p.path, "stay", name);
 }
 

@@ -34,7 +34,7 @@ mod unfinished;
 use glide_engine::{index::Index, Job, Op, Options, Policy, State};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -93,9 +93,14 @@ struct Entry {
     job: Arc<Job>,
     title: String,
     dest: PathBuf,
+    /// The undo step this job will leave behind, if it is known before.
+    step: Option<u64>,
+    /// The newest step there was when the job began.
+    since: u64,
 }
 
 /// One step that Ctrl+Z takes back.
+#[derive(Clone)]
 enum Undo {
     Rename(Vec<(PathBuf, PathBuf)>),
     /// New items, whether created or copied.
@@ -109,8 +114,9 @@ enum Undo {
 #[derive(Default)]
 struct App {
     index: Arc<Index>,
-    undo: Mutex<Vec<Undo>>,
-    redo: Mutex<Vec<Undo>>,
+    /// Each with its number, so a button can take back exactly what it says.
+    undo: Mutex<Vec<(u64, Undo)>>,
+    redo: Mutex<Vec<(u64, Undo)>>,
     /// Folders waiting for a file manager window to open them.
     open: Mutex<Vec<String>>,
     /// Files to select once their folder shows.
@@ -151,6 +157,8 @@ struct View {
     fatal: Option<String>,
     verify: bool,
     checked_bytes: u64,
+    /// What takes this job back, or 0 when nothing does.
+    step: u64,
 }
 
 #[derive(Serialize, Clone)]
@@ -160,8 +168,15 @@ struct Update {
     auto_shown: bool,
 }
 
-fn view(e: &Entry) -> View {
+fn view(e: &Entry, last: Option<u64>) -> View {
     let s = e.job.snapshot();
+    let step = match (e.step, e.job.op()) {
+        _ if s.state != State::Done => 0,
+        (Some(n), Op::Copy | Op::Move) if e.job.made_any() => n,
+        (Some(n), Op::Recycle) if s.done_files > 0 => n,
+        (None, Op::Archive) => last.filter(|&n| n > e.since).unwrap_or(0),
+        _ => 0,
+    };
     View {
         id: e.id,
         title: e.title.clone(),
@@ -195,12 +210,14 @@ fn view(e: &Entry) -> View {
         fatal: s.fatal,
         verify: s.verify,
         checked_bytes: s.checked_bytes,
+        step,
     }
 }
 
 impl App {
     fn update(&self) -> Update {
-        Update { jobs: self.jobs.lock().unwrap().iter().map(view).collect(), auto_shown: self.auto_shown.load(SeqCst) }
+        let last = self.undo.lock().unwrap().last().map(|u| u.0);
+        Update { jobs: self.jobs.lock().unwrap().iter().map(|e| view(e, last)).collect(), auto_shown: self.auto_shown.load(SeqCst) }
     }
 }
 
@@ -218,12 +235,22 @@ fn policy(s: &str) -> Policy {
     }
 }
 
+static STEPS: AtomicU64 = AtomicU64::new(0);
+/// A number for a step that is still to come.
+fn next_step() -> u64 {
+    STEPS.fetch_add(1, SeqCst) + 1
+}
 /// Records a step for Ctrl+Z. Anything new ends the chain of redos.
-fn remember(app: &AppHandle, u: Undo) {
+fn remember(app: &AppHandle, u: Undo) -> u64 {
+    let n = next_step();
+    remember_as(app, n, u);
+    n
+}
+fn remember_as(app: &AppHandle, n: u64, u: Undo) {
     let st = app.state::<App>();
     st.redo.lock().unwrap().clear();
     let mut v = st.undo.lock().unwrap();
-    v.push(u);
+    v.push((n, u));
     if v.len() > 100 {
         v.remove(0);
     }
@@ -244,15 +271,18 @@ fn begin(app: &AppHandle, sources: Vec<PathBuf>, dest: PathBuf, op: Op, undoable
 fn begin_with(app: &AppHandle, sources: Vec<PathBuf>, dest: PathBuf, o: Options, undoable: bool) -> Result<Arc<Job>, String> {
     let op = o.op;
     let job = Job::start(&sources, &dest, o)?;
-    track(app, job.clone(), name_of(&sources), dest.clone());
+    let step = undoable.then(next_step);
+    track_as(app, job.clone(), name_of(&sources), dest.clone(), step);
     unfinished::follow(app, &job, sources, dest);
-    if undoable && !job.created().is_empty() {
+    if let Some(n) = step {
         let (app, job) = (app.clone(), job.clone());
         std::thread::spawn(move || {
             job.wait();
-            let made = job.created().to_vec();
-            let u = if op == Op::Move { Undo::Move(made) } else { Undo::Create(made.into_iter().map(|m| m.1).collect()) };
-            remember(&app, u);
+            let made = job.made();
+            if !made.is_empty() {
+                let u = if op == Op::Move { Undo::Move(made) } else { Undo::Create(made.into_iter().map(|m| m.1).collect()) };
+                remember_as(&app, n, u);
+            }
         });
     }
     Ok(job)
@@ -268,18 +298,21 @@ fn remove(app: &AppHandle, paths: Vec<PathBuf>, permanent: bool) -> (u32, Arc<Jo
     }
     let out = ops::Binned::default();
     let job = ops::recycle(paths, out.clone());
-    let (a, j) = (app.clone(), job.clone());
+    let (a, j, n) = (app.clone(), job.clone(), next_step());
     std::thread::spawn(move || {
         j.wait();
         if !out.lock().unwrap().is_empty() {
-            remember(&a, Undo::Recycle(out));
+            remember_as(&a, n, Undo::Recycle(out));
         }
     });
-    (track(app, job.clone(), title, dest), job)
+    (track_as(app, job.clone(), title, dest, Some(n)), job)
 }
 
 /// Adds a job to the list every window shows.
 fn track(app: &AppHandle, job: Arc<Job>, title: String, dest: PathBuf) -> u32 {
+    track_as(app, job, title, dest, None)
+}
+fn track_as(app: &AppHandle, job: Arc<Job>, title: String, dest: PathBuf, step: Option<u64>) -> u32 {
     let st = app.state::<App>();
     let mut jobs = st.jobs.lock().unwrap();
     // Keep a short history; never drop a job that is still working.
@@ -290,7 +323,7 @@ fn track(app: &AppHandle, job: Arc<Job>, title: String, dest: PathBuf) -> u32 {
         };
     }
     let id = st.next.fetch_add(1, SeqCst) + 1;
-    jobs.push(Entry { id, job, title, dest });
+    jobs.push(Entry { id, job, title, dest, step, since: STEPS.load(SeqCst) });
     st.wake.notify_all();
     id
 }
@@ -528,7 +561,7 @@ fn reveal(app: AppHandle, id: u32) -> Result<(), String> {
     if !dest.is_dir() {
         return Err("This folder no longer exists".into());
     }
-    let made = job.created().iter().map(|m| m.1.clone()).filter(|p| p.symlink_metadata().is_ok()).collect();
+    let made = job.made().into_iter().map(|m| m.1).filter(|p| p.parent() == Some(&dest) && p.symlink_metadata().is_ok()).collect();
     files::show_in(&app, &dest, made);
     Ok(())
 }

@@ -105,18 +105,57 @@ export const prefs = {
   pins: [] as string[], servers: [] as string[], spaces: [] as Space[], searches: [] as Search[], syncs: [] as string[][], tabs: [] as string[][], tab: 0, held: 0,
   ...JSON.parse(localStorage.getItem("files") ?? "{}"),
 };
+type Prefs = Record<string, unknown>;
+/** What is on disk as far as this window knows. Only differences to it are written, so windows don't undo each other's changes. */
+const keptAs = new Map<string, string>(Object.entries(prefs as Prefs).map(([k, v]) => [k, JSON.stringify(v)]));
 let saveTimer = 0;
+function store() {
+  clearTimeout(saveTimer);
+  saveTimer = 0;
+  if (mainWindow && tabs.length) {
+    prefs.tabs = tabs.map((t) => t.panes.map((p) => p.path));
+    prefs.tab = tabs.indexOf(tab);
+    prefs.held = tabs.filter((t) => t.pinned).length;
+  }
+  const disk = JSON.parse(localStorage.getItem("files") ?? "{}") as Prefs;
+  for (const [k, v] of Object.entries(prefs as Prefs)) {
+    const now = JSON.stringify(v);
+    const was = keptAs.get(k);
+    if (now === was) continue;
+    // The views of folders are many settings in one.
+    if (k === "views" && was) {
+      const old = JSON.parse(was) as Prefs, mine = v as Prefs, all = { ...(disk.views as Prefs) };
+      for (const p of new Set([...Object.keys(old), ...Object.keys(mine)])) if (JSON.stringify(old[p]) !== JSON.stringify(mine[p])) p in mine ? (all[p] = mine[p]) : delete all[p];
+      disk.views = prefs.views = all as Record<string, View>;
+      keptAs.set(k, JSON.stringify(all));
+      continue;
+    }
+    disk[k] = v;
+    keptAs.set(k, now);
+  }
+  localStorage.setItem("files", JSON.stringify(disk));
+}
 export function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    if (mainWindow) {
-      prefs.tabs = tabs.map((t) => t.panes.map((p) => p.path));
-      prefs.tab = tabs.indexOf(tab);
-      prefs.held = tabs.filter((t) => t.pinned).length;
-    }
-    localStorage.setItem("files", JSON.stringify(prefs));
-  }, 200);
+  saveTimer = setTimeout(store, 200);
 }
+addEventListener("pagehide", () => saveTimer && store());
+/** Another window of Glide changed something. */
+addEventListener("storage", (e) => {
+  if (e.key !== "files" || !e.newValue) return;
+  let changed = false;
+  for (const [k, v] of Object.entries(JSON.parse(e.newValue) as Prefs)) {
+    const now = JSON.stringify(v);
+    // Changed here too and not written yet: that one is newer.
+    if (/^(tabs|tab|held|preview|ask)$/.test(k) || now === keptAs.get(k) || JSON.stringify((prefs as Prefs)[k]) !== keptAs.get(k)) continue;
+    (prefs as Prefs)[k] = v;
+    keptAs.set(k, now);
+    changed = true;
+  }
+  if (!changed || !ready) return;
+  drawSide(true);
+  tabs.forEach((t) => t.panes.forEach((p) => p.finding || p.arrange()));
+});
 
 /* Panes */
 
@@ -1019,15 +1058,16 @@ export class Pane {
         this.reveal = name;
         return this.refresh();
       }
+      let step = 0;
       try {
-        await invoke("rename", { pairs: [[it.path, name]] });
+        step = await invoke<number>("rename", { pairs: [[it.path, name]] });
       } catch (e) {
         if (e !== "Access denied") return toast(String(e));
         if (!(await confirm("Administrator rights needed", `Renaming ${it.name} needs Windows' permission.`, "Continue"))) return;
         await call("elevated", { kind: "rename", paths: [it.path], dest: "", name });
       }
       if (this.loose && !this.finding) return void ((it.path = join(parent(it.path), name)), (it.name = name), this.layout(true));
-      toast(`Renamed to ${name}`, ["Undo", undo]);
+      toast(`Renamed to ${name}`, step ? ["Undo", () => undo(step)] : undefined);
       if (!this.finding) this.reveal = name;
       await this.refresh();
     };
@@ -1720,7 +1760,7 @@ async function itemMenu(p: Pane, x: number, y: number) {
       null,
       ["New", "", () => {}, false, { sub: () => newEntries(list) }],
       ["Paste", "Ctrl+V", paste],
-      ["Undo", "Ctrl+Z", undo],
+      ["Undo", "Ctrl+Z", () => undo()],
       ["Redo", "Ctrl+Y", redo],
       null,
       ["Open in Terminal", "Ctrl+`", () => termIn(p.path)],
@@ -1954,9 +1994,10 @@ async function paste(into?: string) {
   if (isSsh(dest)) return c ? ssh.send(c[0], dest) : toast("There are no files on the clipboard to upload");
   if (!c) {
     // A copied picture or text becomes a file.
-    const name = await call<string | null>("clip_save", { dir: dest });
-    if (!name) return toast("There is nothing on the clipboard to paste");
-    toast(`${name} made from the clipboard`, ["Undo", undo]);
+    const made = await call<[string, number] | null>("clip_save", { dir: dest });
+    if (!made) return toast("There is nothing on the clipboard to paste");
+    const [name, step] = made;
+    toast(`${name} made from the clipboard`, ["Undo", () => undo(step)]);
     const p = pane();
     return void (p.path === dest && !p.finding && p.go(dest, "stay", name));
   }
@@ -2012,13 +2053,17 @@ function afterJob(paths?: Set<string>) {
   });
 }
 
-export async function undo() {
-  toast(await call<string>("undo", { redo: false }));
-  gone.clear();
-  afterJob();
+/** With `step` only that one; without, whatever was done last. */
+export async function undo(step?: number) {
+  try {
+    toast(await call<string>("undo", { redo: false, step: typeof step === "number" ? step : null }));
+  } finally {
+    gone.clear();
+    afterJob();
+  }
 }
 async function redo() {
-  toast(await call<string>("undo", { redo: true }));
+  await call<string>("undo", { redo: true, step: null }).then(toast, () => {});
   afterJob();
 }
 async function make(folder: boolean, wanted = folder ? "New folder" : "New text document.txt") {
@@ -2079,9 +2124,8 @@ function rename() {
     return pattern;
   }).then(async (pairs) => {
     if (!pairs) return;
-    await call("rename", { pairs });
-    toast(`${nItems(pairs.length)} renamed`, ["Undo", undo]);
-    p.refresh();
+    const step = await call<number>("rename", { pairs }).finally(p.refresh);
+    toast(`${nItems(pairs.length)} renamed`, step ? ["Undo", () => undo(step)] : undefined);
   });
 }
 function toggleHidden() {
@@ -2341,7 +2385,7 @@ const KEYS: Record<string, ((e: KeyboardEvent) => unknown) | undefined> = {
   f6: flipPane, tab: flipPane, f11: () => win.toggleMaximize(),
   delete: (e) => e.repeat || remove(false), "ctrl+d": () => remove(false), "shift+delete": (e) => e.repeat || remove(true),
   "ctrl+c": () => clip(false), "ctrl+x": () => clip(true), "ctrl+v": () => paste(), "ctrl+insert": () => clip(false), "shift+insert": () => paste(),
-  "ctrl+z": undo, "ctrl+y": redo, "ctrl+shift+z": redo, "ctrl+k": palette, "ctrl+shift+p": palette, "ctrl+a": () => pane().choose(pane().view.map((i) => i.path)), "ctrl+shift+i": () => invert(pane()),
+  "ctrl+z": () => undo(), "ctrl+y": redo, "ctrl+shift+z": redo, "ctrl+k": palette, "ctrl+shift+p": palette, "ctrl+a": () => pane().choose(pane().view.map((i) => i.path)), "ctrl+shift+i": () => invert(pane()),
   "alt+shift+arrowup": () => pane().grow(0, -1), "alt+shift+arrowdown": () => pane().grow(0, 1), "alt+shift+arrowleft": () => pane().grow(-1, 0), "alt+shift+arrowright": () => pane().grow(1, 0),
   "ctrl+shift+n": () => make(true), "ctrl+shift+c": () => copyPath(pane().selected.length ? pane().selected.map((i) => i.path) : [pane().path]),
   "ctrl+t": () => newTab(), "ctrl+w": () => closeTab(tab), "ctrl+n": () => call("window_new", { path: pane().path }),
@@ -2483,7 +2527,7 @@ function onJobs(u: Update) {
     else if (j.state === "done" && j.doneFiles && j.title !== "Undo" && !j.dest.includes("\\Glide servers\\")) {
       const n = toFolder(j) || j.op === "delete" ? nFiles(j.doneFiles) : j.title;
       const t = j.op === "archive" ? `${j.title.replace(/^sync of/, "Sync of")} finished` : `${n} ${DONE[j.op]}${j.verify && toFolder(j) && j.checkedBytes >= j.totalBytes ? " and checked" : ""}${j.seconds > 0.6 ? ` in ${span(j.seconds)}` : ""}`;
-      toast(t, j.op === "delete" || far ? undefined : ["Undo", undo]);
+      toast(t, j.step && !far ? ["Undo", () => undo(j.step)] : undefined);
     }
   }
 }

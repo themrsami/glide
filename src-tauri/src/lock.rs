@@ -435,7 +435,7 @@ pub fn zip_locked(app: tauri::AppHandle, paths: Vec<PathBuf>, password: String) 
             Ok(true)
         };
         match write() {
-            Ok(true) => crate::remember(&a, crate::Undo::Create(vec![out])),
+            Ok(true) => drop(crate::remember(&a, crate::Undo::Create(vec![out]))),
             r => {
                 if let Err(e) = r {
                     job.report(&out, &e.to_string());

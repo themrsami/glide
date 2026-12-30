@@ -304,13 +304,13 @@ pub fn is_film(path: PathBuf) -> bool {
 pub fn made(app: AppHandle, id: u32) -> Vec<PathBuf> {
     let st = app.state::<App>();
     let Some((job, dest)) = st.jobs.lock().unwrap().iter().find(|e| e.id == id).map(|e| (e.job.clone(), e.dest.clone())) else { return vec![] };
-    let all = job.created();
+    let all: Vec<_> = job.made().into_iter().map(|m| m.1).filter(|p| p.parent() == Some(&dest)).collect();
     if !all.is_empty() {
-        return all.iter().map(|m| m.1.clone()).collect();
+        return all;
     }
     // Archives and converted pictures note what they made for undo.
     let undo = st.undo.lock().unwrap();
-    match undo.last() {
+    match undo.last().map(|u| &u.1) {
         Some(Undo::Create(v)) if v.iter().all(|p| p.parent() == Some(&dest)) => v.clone(),
         _ => vec![],
     }
@@ -318,14 +318,14 @@ pub fn made(app: AppHandle, id: u32) -> Vec<PathBuf> {
 
 /// Makes a file of the picture or text on the clipboard.
 #[tauri::command(async)]
-pub fn clip_save(app: AppHandle, dir: PathBuf) -> Res<Option<String>> {
+pub fn clip_save(app: AppHandle, dir: PathBuf) -> Res<Option<(String, u64)>> {
     let Some((kind, bytes)) = shell::clip_content() else { return Ok(None) };
     let stamp = crate::pack::local_text(std::time::SystemTime::now());
     let p = crate::tools::free(&dir, &format!("{} {}", if kind == "png" { "Picture" } else { "Text" }, stamp.replace('T', " ").replace(':', ".")), &format!(".{kind}"));
     std::fs::write(&p, bytes).map_err(err)?;
     let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    remember(&app, Undo::Create(vec![p]));
-    Ok(Some(name))
+    let step = remember(&app, Undo::Create(vec![p]));
+    Ok(Some((name, step)))
 }
 #[tauri::command(async)]
 pub fn eject(path: PathBuf) -> Res<()> {
@@ -483,9 +483,9 @@ pub fn create(app: AppHandle, dir: PathBuf, name: String, folder: bool) -> Res<S
     unreachable!()
 }
 
-/// Renames several items as one step, so undo reverts them together.
+/// Renames several items as one step, so undo reverts them together. Gives back its number.
 #[tauri::command(async)]
-pub fn rename(app: AppHandle, pairs: Vec<(PathBuf, String)>) -> Res<()> {
+pub fn rename(app: AppHandle, pairs: Vec<(PathBuf, String)>) -> Res<u64> {
     let mut done = Vec::new();
     let mut bad = None;
     for (from, name) in pairs {
@@ -511,10 +511,8 @@ pub fn rename(app: AppHandle, pairs: Vec<(PathBuf, String)>) -> Res<()> {
             }
         }
     }
-    if !done.is_empty() {
-        remember(&app, Undo::Rename(done));
-    }
-    bad.map_or(Ok(()), Err)
+    let step = if done.is_empty() { 0 } else { remember(&app, Undo::Rename(done)) };
+    bad.map_or(Ok(step), Err)
 }
 
 #[tauri::command(async)]
@@ -522,29 +520,71 @@ pub fn delete(app: AppHandle, paths: Vec<PathBuf>, permanent: bool) -> u32 {
     crate::remove(&app, paths, permanent).0
 }
 
-/// Takes back the last step, or with `redo`, repeats the last one taken back.
+/// Takes back the last step, or with `redo`, repeats the last one taken back. With `step`
+/// only that one is meant: a button never takes back something else that came after it.
 #[tauri::command(async)]
-pub fn undo(app: AppHandle, redo: bool) -> Res<String> {
+pub fn undo(app: AppHandle, redo: bool, step: Option<u64>) -> Res<String> {
     let st = app.state::<App>();
     let (from, to) = if redo { (&st.redo, &st.undo) } else { (&st.undo, &st.redo) };
-    let Some(u) = from.lock().unwrap().pop() else { return Err(if redo { "Nothing to redo" } else { "Nothing to undo" }.into()) };
-    let (text, back) = revert(&app, u, if redo { "redone" } else { "undone" })?;
-    to.lock().unwrap().push(back);
-    Ok(text)
+    if let Some(n) = step {
+        // A job writes its step down a moment after it is done.
+        let there = || from.lock().unwrap().iter().any(|u| u.0 == n);
+        if !(0..60).any(|i| {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            there()
+        }) {
+            return Err("This can no longer be undone".into());
+        }
+        if from.lock().unwrap().last().is_none_or(|u| u.0 != n) {
+            return Err("Something else was done since. Press Ctrl+Z to take that back first".into());
+        }
+    }
+    let Some((n, u)) = from.lock().unwrap().pop() else { return Err(if redo { "Nothing to redo" } else { "Nothing to undo" }.into()) };
+    let word = if redo { "redone" } else { "undone" };
+    match revert(&app, u, word) {
+        Ok((text, back)) => {
+            to.lock().unwrap().push((n, back));
+            Ok(text)
+        }
+        Err(Stuck { why, left, done }) => {
+            // What could not be taken back stays, so it can be tried again.
+            from.lock().unwrap().push((n, left));
+            if let Some(d) = done {
+                to.lock().unwrap().push((crate::next_step(), d));
+            }
+            Err(why)
+        }
+    }
 }
 
-fn revert(app: &AppHandle, u: Undo, word: &str) -> Res<(String, Undo)> {
+/// A step that could not be taken back, or only in part.
+struct Stuck {
+    why: String,
+    left: Undo,
+    done: Option<Undo>,
+}
+
+fn revert(app: &AppHandle, u: Undo, word: &str) -> Result<(String, Undo), Stuck> {
     let count = |n: usize| if n == 1 { "1 item".to_string() } else { format!("{n} items") };
+    let swap = |v: Vec<(PathBuf, PathBuf)>| v.into_iter().map(|(a, b)| (b, a)).collect::<Vec<_>>();
     // Each step's opposite is again a step of the same four kinds.
     Ok(match u {
         Undo::Rename(v) => {
-            for (from, to) in v.iter().rev() {
-                if from.symlink_metadata().is_ok() && from.to_string_lossy().to_lowercase() != to.to_string_lossy().to_lowercase() {
-                    return Err("The old name is taken now".into());
+            for i in (0..v.len()).rev() {
+                let (from, to) = &v[i];
+                let taken = from.symlink_metadata().is_ok() && from.to_string_lossy().to_lowercase() != to.to_string_lossy().to_lowercase();
+                let r = if taken { Err("The old name is taken now".to_string()) } else { std::fs::rename(to, from).map_err(err) };
+                if let Err(why) = r {
+                    // All of them or none.
+                    for (from, to) in &v[i + 1..] {
+                        let _ = std::fs::rename(from, to);
+                    }
+                    return Err(Stuck { why, left: Undo::Rename(v), done: None });
                 }
-                std::fs::rename(to, from).map_err(err)?;
             }
-            (format!("Rename {word}"), Undo::Rename(v.into_iter().map(|(a, b)| (b, a)).collect()))
+            (format!("Rename {word}"), Undo::Rename(swap(v)))
         }
         Undo::Create(v) => {
             let v: Vec<_> = v.into_iter().filter(|p| p.symlink_metadata().is_ok()).collect();
@@ -552,17 +592,27 @@ fn revert(app: &AppHandle, u: Undo, word: &str) -> Res<(String, Undo)> {
             let out = ops::Binned::default();
             if !v.is_empty() {
                 // To the Recycle Bin, never for good.
-                let job = ops::recycle(v, out.clone());
+                let job = ops::recycle(v.clone(), out.clone());
                 track(app, job.clone(), "Undo".into(), PathBuf::new());
                 job.wait();
+                let left: Vec<_> = v.into_iter().filter(|p| p.symlink_metadata().is_ok()).collect();
+                if !left.is_empty() {
+                    let why = format!("{} could not be moved to the Recycle Bin", count(left.len()));
+                    let some = !out.lock().unwrap().is_empty();
+                    let done = some.then(|| Undo::Recycle(out));
+                    return Err(Stuck { why, left: Undo::Create(left), done });
+                }
             }
             (text, Undo::Recycle(out))
         }
         Undo::Recycle(v) => {
             let v = v.lock().unwrap().clone();
-            let bad = ops::restore(&v);
+            let bad: HashSet<PathBuf> = ops::restore(&v).into_iter().collect();
             if !bad.is_empty() {
-                return Err(format!("{} could not be restored", bad.len()));
+                let (left, done): (Vec<_>, Vec<_>) = v.into_iter().partition(|x| bad.contains(&x.0));
+                let done = (!done.is_empty()).then(|| Undo::Create(done.into_iter().map(|x| x.0).collect()));
+                let why = format!("{} could not be restored. Something with that name is there now, or the drive is missing", count(left.len()));
+                return Err(Stuck { why, left: Undo::Recycle(std::sync::Arc::new(Mutex::new(left))), done });
             }
             (format!("{} restored", count(v.len())), Undo::Create(v.into_iter().map(|x| x.0).collect()))
         }
@@ -571,15 +621,39 @@ fn revert(app: &AppHandle, u: Undo, word: &str) -> Res<(String, Undo)> {
             for (from, to) in &v {
                 by.entry(from.parent().unwrap_or(Path::new("")).into()).or_default().push(to.clone());
             }
+            let mut why = None;
             for (dest, src) in by {
-                begin(app, src, dest, Op::Move, false)?.wait();
+                match begin(app, src, dest, Op::Move, false) {
+                    Ok(j) => j.wait(),
+                    Err(e) => why = Some(e),
+                }
             }
-            (format!("Move {word}"), Undo::Move(v.into_iter().map(|(a, b)| (b, a)).collect()))
+            // A file that got another name on the way is renamed back.
+            for (from, to) in &v {
+                if let (Some(a), Some(d)) = (to.file_name(), from.parent()) {
+                    if from.file_name() != Some(a) && from.symlink_metadata().is_err() {
+                        let _ = std::fs::rename(d.join(a), from);
+                    }
+                }
+            }
+            let (left, done): (Vec<_>, Vec<_>) = v.into_iter().partition(|(_, to)| to.symlink_metadata().is_ok());
+            if !left.is_empty() {
+                let why = why.unwrap_or_else(|| format!("{} could not be moved back", count(left.len())));
+                return Err(Stuck { why, left: Undo::Move(left), done: (!done.is_empty()).then(|| Undo::Move(swap(done))) });
+            }
+            (format!("Move {word}"), Undo::Move(swap(done)))
         }
-        Undo::Many(v) => {
+        Undo::Many(mut v) => {
             let mut back = Vec::new();
-            for u in v.into_iter().rev() {
-                back.push(revert(app, u, word)?.1);
+            while let Some(u) = v.pop() {
+                match revert(app, u, word) {
+                    Ok(b) => back.push(b.1),
+                    Err(s) => {
+                        v.push(s.left);
+                        back.extend(s.done);
+                        return Err(Stuck { why: s.why, left: Undo::Many(v), done: (!back.is_empty()).then_some(Undo::Many(back)) });
+                    }
+                }
             }
             (format!("Sync {word}"), Undo::Many(back))
         }
@@ -765,7 +839,7 @@ pub fn archive(app: AppHandle, paths: Vec<PathBuf>, extract: bool) -> Res<()> {
             job.step(1, &name);
         }
     });
-    remember(&app, Undo::Create(made));
     track(&app, job, title, dest);
+    remember(&app, Undo::Create(made));
     Ok(())
 }

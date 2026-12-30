@@ -25,7 +25,7 @@ async function look(path: string, v: { id: string; time: number; size: number })
 async function bring(path: string, v: { id: string; time: number }, beside = false) {
   const d = new Date(v.time);
   const name = await call<string>("version_back", { path, id: v.id, beside: beside ? `${d.toLocaleDateString([], { day: "numeric", month: "short" })} ${clock(v.time).replace(":", ".")}` : null });
-  toast(beside ? `${name} made` : `${name} is back`, ["Undo", undo]);
+  toast(beside ? `${name} made` : `${name} is back`, ["Undo", () => undo()]);
   const p = pane();
   if (p.path === parent(path)) p.go(p.path, "stay", name);
 }
