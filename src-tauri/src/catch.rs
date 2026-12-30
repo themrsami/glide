@@ -28,6 +28,8 @@ static APP: OnceLock<AppHandle> = OnceLock::new();
 static VEILED: Mutex<Vec<(isize, isize)>> = Mutex::new(Vec::new());
 static NEW: OnceLock<Mutex<Sender<isize>>> = OnceLock::new();
 static SEEN: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
+/// Folders Glide shows already, whose Explorer window is still on its way.
+static AHEAD: Mutex<Vec<(PathBuf, Instant)>> = Mutex::new(Vec::new());
 /// The Open or Save window the bar is beside, and the bar's own window.
 static DIALOG: AtomicIsize = AtomicIsize::new(0);
 static BAR: AtomicIsize = AtomicIsize::new(0);
@@ -125,7 +127,14 @@ unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, c
 
 /// Told as soon as the window exists, a moment before it is on the screen.
 unsafe extern "system" fn on_create(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
-    if obj != OBJID_WINDOW.0 || child != 0 || !EXPLORER.load(SeqCst) || now() < QUIET.load(SeqCst) || class(h) != "CabinetWClass" {
+    if obj != OBJID_WINDOW.0 || child != 0 || !EXPLORER.load(SeqCst) || now() < QUIET.load(SeqCst) {
+        return;
+    }
+    let kind = class(h);
+    if kind == "OleMainThreadWndClass" {
+        return early(h);
+    }
+    if kind != "CabinetWClass" {
         return;
     }
     let w = h.0 as isize;
@@ -136,6 +145,84 @@ unsafe extern "system" fn on_create(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32,
         std::thread::sleep(Duration::from_secs(6));
         unveil(h);
     });
+}
+
+/// `explorer /select,file` first starts a small Explorer process that only passes the
+/// wish on. What it was asked for stands in its command line, about half a second
+/// before the window comes. So Glide can show it right away.
+unsafe fn early(h: HWND) {
+    let mut pid = 0;
+    GetWindowThreadProcessId(h, Some(&mut pid));
+    std::thread::spawn(move || {
+        let Some((dir, file)) = command_line(pid).and_then(|l| wanted(&l)) else { return };
+        let dir = crate::shell::long(&dir);
+        let Some(app) = APP.get().filter(|_| dir.is_dir()) else { return };
+        {
+            let mut all = AHEAD.lock().unwrap();
+            all.retain(|a| a.1.elapsed() < Duration::from_secs(8));
+            // The same process makes more than one such window.
+            if all.iter().any(|a| a.0 == dir && a.1.elapsed() < Duration::from_millis(400)) {
+                return;
+            }
+            all.push((dir.clone(), Instant::now()));
+        }
+        crate::files::show_in(app, &dir, file.map(|f| crate::shell::long(&f)).into_iter().collect());
+    });
+}
+/// How a process of Explorer was started.
+fn command_line(pid: u32) -> Option<String> {
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(h: HANDLE, class: u32, out: *mut u8, size: u32, got: *mut u32) -> i32;
+    }
+    const COMMAND_LINE: u32 = 60;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let read = || {
+            let mut name = [0u16; 1024];
+            let mut n = name.len() as u32;
+            QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(name.as_mut_ptr()), &mut n).ok()?;
+            if !String::from_utf16_lossy(&name[..n as usize]).to_lowercase().ends_with(r"\explorer.exe") {
+                return None;
+            }
+            // The text follows its header in the same buffer. Eight-byte cells keep it aligned.
+            let mut b = vec![0u64; 9 << 10];
+            if NtQueryInformationProcess(h, COMMAND_LINE, b.as_mut_ptr() as *mut u8, (b.len() * 8) as u32, std::ptr::null_mut()) < 0 {
+                return None;
+            }
+            let s = &*(b.as_ptr() as *const UNICODE_STRING);
+            (!s.Buffer.is_null()).then(|| String::from_utf16_lossy(std::slice::from_raw_parts(s.Buffer.0, s.Length as usize / 2)))
+        };
+        let r = read();
+        let _ = CloseHandle(h);
+        r
+    }
+}
+/// The folder, and the item in it, that such a command line asks for. `None` for
+/// anything else Explorer can be asked: a place without a path, or nothing at all.
+fn wanted(line: &str) -> Option<(PathBuf, Option<PathBuf>)> {
+    let l = line.trim();
+    let args = match l.strip_prefix('"') {
+        Some(r) => r.split_once('"')?.1,
+        None => l.split_once(' ')?.1,
+    };
+    let low = args.to_ascii_lowercase();
+    let clean = |s: &str| PathBuf::from(s.trim().trim_matches('"').trim());
+    if let Some(i) = low.find("/select,") {
+        let f = clean(&args[i + 8..]);
+        return (f.is_absolute() && f.symlink_metadata().is_ok()).then(|| f.parent().map(|d| (d.to_path_buf(), Some(f.clone())))).flatten();
+    }
+    let d = clean(args);
+    (d.is_absolute() && d.is_dir()).then_some((d, None))
+}
+/// Whether Glide shows this folder already. Each one counts for one window.
+fn ahead(dir: &std::path::Path) -> bool {
+    let mut all = AHEAD.lock().unwrap();
+    all.retain(|a| a.1.elapsed() < Duration::from_secs(8));
+    let low = |p: &std::path::Path| p.to_string_lossy().trim_end_matches('\\').to_lowercase();
+    let at = all.iter().position(|a| low(&a.0) == low(dir));
+    at.map(|i| all.remove(i)).is_some()
 }
 
 unsafe fn veil(h: HWND) {
@@ -180,7 +267,7 @@ unsafe fn give_back(h: HWND) {
 unsafe fn take(h: HWND) {
     veil(h);
     let _ = ShowWindow(h, SW_HIDE);
-    let end = Instant::now() + Duration::from_secs(3);
+    let end = Instant::now() + Duration::from_secs(5);
     let mut opened: Option<Instant> = None;
     while Instant::now() < end {
         match shows(h) {
@@ -192,15 +279,20 @@ unsafe fn take(h: HWND) {
                     if !d.is_dir() {
                         return give_back(h);
                     }
+                    if ahead(&d) {
+                        opened = Some(Instant::now());
+                        break;
+                    }
                     crate::files::open_window(app, Some(d.to_string_lossy().into_owned()));
                 }
                 let since = *opened.get_or_insert_with(Instant::now);
                 if !sel.is_empty() {
-                    app.state::<crate::App>().reveal.lock().unwrap().extend(sel);
-                    let _ = app.emit("reveal", ());
+                    crate::files::point_at(app, sel);
                     break;
                 }
-                if since.elapsed() > Duration::from_millis(600) {
+                // Glide is open already and this window is out of sight, so waiting costs
+                // nothing. In a large folder Explorer takes its time to select.
+                if since.elapsed() > Duration::from_millis(2600) {
                     break;
                 }
             }
@@ -325,6 +417,31 @@ unsafe fn place_bar(dlg: HWND) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_what_explorer_was_asked() {
+        let d = std::env::temp_dir().join("glide asked, by explorer");
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("a, b.txt");
+        std::fs::write(&f, "x").unwrap();
+        let (ds, fs) = (d.display().to_string(), f.display().to_string());
+        let both = Some((d.clone(), Some(f.clone())));
+        assert_eq!(wanted(&format!("explorer.exe /select,\"{fs}\"")), both);
+        assert_eq!(wanted(&format!("\"C:\\Windows\\explorer.exe\" /select, \"{fs}\"")), both);
+        assert_eq!(wanted(&format!("explorer.exe \"/select,{fs}\"")), both);
+        assert_eq!(wanted(&format!("C:\\Windows\\explorer.exe /e,/Select,{fs}")), both);
+        assert_eq!(wanted(&format!("explorer \"{ds}\"")), Some((d.clone(), None)));
+        for other in ["C:\\WINDOWS\\Explorer.EXE", "explorer.exe /factory,{75dff2b7-6936-4c06-a8bb-676a7b00b24b} -Embedding", "explorer.exe shell:Downloads", "explorer.exe https://example.com", "explorer.exe /select,Q:\\no\\such.txt"] {
+            assert_eq!(wanted(other), None, "{other}");
+        }
+        assert_eq!(wanted(&format!("explorer.exe \"{fs}\"")), None);
+        std::fs::remove_dir_all(d).unwrap();
+    }
 }
 
 /// Takes the Open or Save window to a folder, the way typing it there would, and

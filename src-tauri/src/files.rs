@@ -50,6 +50,18 @@ pub fn open_window(app: &AppHandle, path: Option<String>) {
     new_window(app, "files".into());
 }
 
+/// Opens a folder with these items selected.
+pub fn show_in(app: &AppHandle, dir: &Path, items: Vec<PathBuf>) {
+    app.state::<App>().reveal.lock().unwrap().extend(items);
+    open_window(app, Some(dir.to_string_lossy().into_owned()));
+}
+/// Selects items in a folder that is open or about to be.
+pub fn point_at(app: &AppHandle, items: Vec<PathBuf>) {
+    // Kept first: the page asks for them as soon as it hears of them.
+    app.state::<App>().reveal.lock().unwrap().extend(items);
+    let _ = app.emit_to("files", "reveal", ());
+}
+
 /// Keeps a window off the screen while it is open and drawing.
 fn cloak(w: &WebviewWindow, on: bool) {
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};

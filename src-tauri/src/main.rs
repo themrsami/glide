@@ -407,21 +407,17 @@ fn handle_args(app: &AppHandle, args: &[String]) -> bool {
         if d.ends_with(':') {
             d.push('\\');
         }
-        let p = PathBuf::from(&d);
+        let p = shell::long(Path::new(&d));
+        d = p.to_string_lossy().into_owned();
         if let (true, Some(dir)) = (p.is_file(), p.parent()) {
-            files::open_window(app, Some(dir.to_string_lossy().into_owned()));
-            let _ = app.emit("reveal", &p);
-            app.state::<App>().reveal.lock().unwrap().push(p);
+            files::show_in(app, dir, vec![p.clone()]);
             return true;
         }
         // A program that shows a file opens its folder first and then says which file.
         if p.is_dir() {
             let hwnd = app.get_webview_window("files").or_else(|| app.get_webview_window("main")).and_then(|w| w.hwnd().ok()).map_or(0, |h| h.0 as isize);
             let a = app.clone();
-            select::listen(&p, hwnd, move |f| {
-                let _ = a.emit("reveal", &f);
-                a.state::<App>().reveal.lock().unwrap().push(f);
-            });
+            select::listen(&p, hwnd, move |f| files::point_at(&a, vec![f]));
         }
         files::open_window(app, Some(d));
         return true;
@@ -523,14 +519,18 @@ fn clear(app: AppHandle) {
     let _ = app.emit("jobs", st.update());
 }
 
-#[tauri::command]
-fn reveal(app: AppHandle, id: u32) {
+/// Shows what a job made, in the folder it went to.
+#[tauri::command(async)]
+fn reveal(app: AppHandle, id: u32) -> Result<(), String> {
     let st = app.state::<App>();
-    let dest = st.jobs.lock().unwrap().iter().find(|e| e.id == id).map(|e| e.dest.clone());
-    if let Some(d) = dest {
-        catch::quiet();
-        let _ = std::process::Command::new("explorer.exe").arg(d).spawn();
+    let of = st.jobs.lock().unwrap().iter().find(|e| e.id == id).map(|e| (e.dest.clone(), e.job.clone()));
+    let Some((dest, job)) = of else { return Ok(()) };
+    if !dest.is_dir() {
+        return Err("This folder no longer exists".into());
     }
+    let made = job.created().iter().map(|m| m.1.clone()).filter(|p| p.symlink_metadata().is_ok()).collect();
+    files::show_in(&app, &dest, made);
+    Ok(())
 }
 
 #[tauri::command(async)]

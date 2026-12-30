@@ -3,7 +3,9 @@
 //! the one that shows the folder, and passes the file on.
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows_core::IUnknownImpl;
 use windows::core::{implement, Interface, IUnknown, BOOL, BSTR, GUID, HRESULT, HSTRING, PCWSTR};
@@ -27,6 +29,8 @@ struct Shown {
     dir: PathBuf,
     hwnd: isize,
     told: Sender<PathBuf>,
+    /// Windows has found this one.
+    asked: Arc<AtomicBool>,
 }
 
 impl IDispatch_Impl for Shown_Impl {
@@ -269,6 +273,7 @@ impl IShellView_Impl for Shown_Impl {
         Ok(())
     }
     fn SelectItem(&self, item: *const ITEMIDLIST, _: u32) -> Out<()> {
+        self.asked.store(true, SeqCst);
         if item.is_null() {
             return Ok(());
         }
@@ -311,17 +316,29 @@ unsafe fn run(dir: &Path, hwnd: isize, tx: Sender<PathBuf>) -> Out<()> {
     let place = InitVariantFromBuffer(id as *const c_void, ILGetSize(Some(id)));
     ILFree(Some(id));
     let place = place?;
-    let me: IWebBrowserApp = Shown { dir: dir.to_path_buf(), hwnd, told: tx }.into();
+    let asked = Arc::new(AtomicBool::new(false));
+    let me: IWebBrowserApp = Shown { dir: dir.to_path_buf(), hwnd, told: tx, asked: asked.clone() }.into();
     let cookie = all.Register(&me, hwnd as i32, SWC_BROWSER)?;
     let r = all.OnNavigate(cookie, &place);
-    let end = Instant::now() + Duration::from_secs(8);
+    let start = Instant::now();
     let mut m = MSG::default();
-    while r.is_ok() && Instant::now() < end {
+    // Windows looks for the folder only at the moment a window is registered, and at
+    // that moment this one had no folder yet. Without another one the program that
+    // asked hangs for 20 seconds, and nothing is selected. It may also start to look
+    // a little later than this, so it is told a few times.
+    let mut nudges = [0u64, 40, 90, 160, 260, 400, 650, 1000, 1600, 2500, 4000].into_iter().peekable();
+    while r.is_ok() && start.elapsed() < Duration::from_secs(8) {
+        if nudges.next_if(|n| start.elapsed() >= Duration::from_millis(*n)).is_some() && !asked.load(SeqCst) {
+            if let Ok(again) = all.Register(&me, hwnd as i32, SWC_BROWSER) {
+                let _ = all.Revoke(again);
+            }
+        }
+        let wait = nudges.peek().map_or(200, |n| n.saturating_sub(start.elapsed().as_millis() as u64).min(200) as u32);
         while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
             let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
         }
-        MsgWaitForMultipleObjects(None, false, 200, QS_ALLINPUT);
+        MsgWaitForMultipleObjects(None, false, wait, QS_ALLINPUT);
     }
     let _ = all.Revoke(cookie);
     r

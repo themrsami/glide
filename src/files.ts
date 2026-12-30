@@ -179,6 +179,11 @@ export class Pane {
   private reveal: string | null = null;
   /** Items that just arrived here and should be selected. */
   wanted: Set<string> | null = null;
+  /** They were asked for by name, so they are shown in the middle and light up. */
+  private lit = false;
+  private glow = new Map<string, number>();
+  /** Hidden items show here until the folder is left, because one was asked for. */
+  private bare = false;
   /** What was selected in each folder when it was left. */
   private held = new Map<string, string>();
   private bars = el("div", "colbar");
@@ -318,6 +323,7 @@ export class Pane {
       this.found = this.dug = null;
       this.sel.clear();
       this.cur = this.anchor = -1;
+      if (at.toLowerCase() !== from.toLowerCase()) this.bare = false, this.glow.clear();
     }
     this.all = list;
     if (moved) {
@@ -332,21 +338,50 @@ export class Pane {
       this.reveal = null;
       if (i >= 0) this.pick(i);
     }
-    if (this.wanted) {
-      const w = this.wanted;
-      this.wanted = null;
-      const i = this.view.findIndex((x) => w.has(x.path.toLowerCase()));
-      if (i >= 0) this.pick(i), this.choose(this.view.filter((x) => w.has(x.path.toLowerCase())).map((x) => x.path));
-    }
+    if (this.wanted) this.take();
     chrome();
     if (moved && ready) this.arrive(at === from ? 0 : how === "back" || from.toLowerCase().startsWith(at.toLowerCase()) ? -1 : 1);
     if (moved) save(), watchAll();
     if (!real(at) || this.finding) return;
     if (moved && !error) this.warm();
     if (this.grid && this.v.sort !== "size" && this.v.group !== "size") return;
-    await this.measure(list);
-    if (seq !== this.seq || this.finding) return;
-    if (this.v.sort === "size" || this.v.group === "size") this.arrange();
+    // The folder is on the screen; sizes follow, and nobody waits for them.
+    this.measure(list).then(() => {
+      if (seq === this.seq && !this.finding && (this.v.sort === "size" || this.v.group === "size")) this.arrange();
+    });
+  }
+  /** Selects what is wanted here. */
+  private take() {
+    const w = this.wanted!;
+    const lit = this.lit;
+    this.wanted = null;
+    this.lit = false;
+    const is = (x: Item) => w.has(x.path.toLowerCase());
+    if (lit && !this.view.some(is) && this.all.some(is)) {
+      this.bare = true;
+      this.arrange();
+      toast("This item is hidden. Hidden items show here until you leave the folder");
+    }
+    const i = this.view.findIndex(is);
+    if (i < 0) return void (lit && toast(`${base([...w][0])} isn't in this folder any more`));
+    this.pick(i);
+    this.sel = new Set(this.view.filter(is).map((x) => x.path));
+    if (lit) {
+      const now = performance.now();
+      this.sel.forEach((p) => this.glow.set(p, now));
+      setTimeout(() => (this.sel.forEach((p) => this.glow.delete(p)), this.draw()), 2200);
+      this.show(i, true);
+    }
+    this.draw();
+    chrome();
+  }
+  /** Another program, or a report, points at items of this folder. */
+  async point(w: Set<string>) {
+    this.wanted = new Set([...(this.wanted ?? []), ...w]);
+    this.lit = true;
+    if (this.finding) this.query = "", (this.found = this.dug = null);
+    else if (this.opened && !this.error && [...w].every((p) => this.all.some((i) => i.path.toLowerCase() === p))) return this.take();
+    await this.go(this.path, "stay");
   }
   /** The new folder comes in from the side it lies on. Short, and never in the way of a click. */
   private arrive(side: number) {
@@ -466,7 +501,7 @@ export class Pane {
   private tags = new Map<string, [number, string]>();
   arrange() {
     const keep = this.view[this.cur]?.path;
-    const list = this.all.filter((i) => prefs.hidden || this.loose || !(i.flags & (HIDDEN | SYSTEM)));
+    const list = this.all.filter((i) => prefs.hidden || this.bare || this.loose || !(i.flags & (HIDDEN | SYSTEM)));
     const { sort, down, group } = this.v;
     const way = down ? -1 : 1;
     const by: Record<SortKey, (a: Item, b: Item) => number> = {
@@ -731,6 +766,8 @@ export class Pane {
       r.classList.toggle("sel", this.sel.has(it.path));
       r.classList.toggle("cur", i === this.cur);
       r.classList.toggle("faint", !!(it.flags & HIDDEN) || cutPaths.has(it.path));
+      const lit = this.glow.get(it.path);
+      if (r.classList.toggle("lit", lit !== undefined)) r.style.setProperty("--since", `${Math.round(lit! - performance.now())}ms`);
       if (grid) {
         const at = this.place(i);
         Object.assign(r.style, { left: `${12 + at.col * w}px`, top: `${8 + at.y}px`, width: `${w - 6}px`, height: `${rh - 6}px` });
@@ -796,10 +833,11 @@ export class Pane {
     this.draw();
     chrome();
   }
-  private show(i: number) {
+  private show(i: number, middle = false) {
     const h = this.rowH;
     const y = this.place(i).y;
     const s = this.scroll;
+    if (middle) return void (s.scrollTop = y - (s.clientHeight - h) / 2);
     if (y < s.scrollTop) s.scrollTop = y;
     else if (y + h + 8 > s.scrollTop + s.clientHeight) s.scrollTop = y + h + 8 - s.clientHeight;
   }
@@ -1392,13 +1430,19 @@ function homeView() {
         t.append(el("div", "cut", i.name), el("div", "dim cut", `${when(i.time)}, ${title(parent(i.path))}`));
         b.append(picture(i, 34), t);
         b.title = i.path;
-        b.oncontextmenu = (e) => (e.preventDefault(), menu(e.clientX, e.clientY, [["Open", "", () => open(i)], ["Show in folder", "", () => pane().go(parent(i.path), "new", i.name)]]));
+        b.oncontextmenu = (e) => (e.preventDefault(), menu(e.clientX, e.clientY, [["Open", "", () => open(i)], ["Show in folder", "", () => showIn(pane(), i.path)]]));
         return b;
       }),
     );
     h.append(el("h2", "", "Recent files"), row);
   });
   return h;
+}
+
+/** Goes to the folder of an item and points it out. */
+async function showIn(p: Pane, path: string) {
+  await p.go(parent(path));
+  await p.point(new Set([path.toLowerCase()]));
 }
 
 /* Menus and dialogs */
@@ -1699,7 +1743,7 @@ async function itemMenu(p: Pane, x: number, y: number) {
     ...(one?.dir && !one.bin && !isSsh(one.path) && !isZip(one.path) ? ([["Quick look", "Space", () => view(one, true)]] as Entry[]) : []),
     ...(one && !one.dir ? ([["Quick look", "Space", () => view(one, true)], ...(isZip(one.path) || isSsh(one.path) ? [] : [["Earlier versions", "", () => versions(one)]])] as Entry[]) : []),
     ...(one && !one.dir && !native?.some((n) => /^open with/i.test(n.label)) ? ([["Open with", "", () => call("open_path", { path: one.path, verb: "openas" })]] as Entry[]) : []),
-    ...(p.loose && one ? ([["Show in folder", "", () => p.go(parent(one.path), "new", one.name)]] as Entry[]) : []),
+    ...(p.loose && one ? ([["Show in folder", "", () => showIn(p, one.path)]] as Entry[]) : []),
     ...gitEntries(p, one),
     null,
     ...(s.every((i) => ARCHIVE.has(ext(i.name))) ? ([["Extract here", "", () => unlocked("archive", { paths, extract: true })]] as Entry[]) : []),
@@ -2528,39 +2572,42 @@ const takeOpen = async () => {
 /** Two frames: the first is drawn with the new folder, the second shows it. */
 const drawn = () => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
 const within = (ms: number, p: Promise<unknown>) => Promise.race([p, new Promise((ok) => setTimeout(ok, ms))]);
+/** One after the other: a folder has to be open before something in it is selected. */
+let asking: Promise<unknown> = Promise.resolve();
+const inTurn = (f: () => Promise<unknown>) => (asking = asking.then(f).catch(() => {}));
 if (mainWindow)
   listen("open", async () => {
-    await within(260, takeOpen().catch(() => {}));
+    // At the start the page asks by itself.
+    if (ready) await within(260, inTurn(async () => (await takeOpen(), await takeReveal())));
     await within(120, drawn());
     invoke("files_ready");
   });
-/** Another program asks to show a file. Its folder may still be opening. */
+/** Programs name several files one by one. They end up selected together. */
+let pointed = { dir: "", at: 0, items: new Set<string>() };
+/** Another program asks to show files. */
 const takeReveal = async () => {
-  await new Promise((ok) => setTimeout(ok, 150));
   const l = await invoke<string[]>("take_reveal");
+  if (!l.length) return;
   const dirs = new Map<string, Set<string>>();
-  for (const f of l) {
-    const d = (parent(f) ?? "").toLowerCase();
-    dirs.set(d, (dirs.get(d) ?? new Set()).add(f.toLowerCase()));
+  for (const f of l) dirs.set(parent(f), (dirs.get(parent(f)) ?? new Set()).add(f.toLowerCase()));
+  for (const [dir, w] of dirs) {
+    const d = dir.toLowerCase();
+    const now = performance.now();
+    if (pointed.dir === d && now - pointed.at < 1500) pointed.items.forEach((x) => w.add(x));
+    pointed = { dir: d, at: now, items: w };
+    const has = (t: Tab) => t.panes.some((p) => p.path.toLowerCase() === d);
+    const t = has(tab) ? tab : tabs.findLast(has);
+    if (t && t !== tab) showTab(t);
+    if (!t) await newTab(dir);
+    const p = tab.panes.find((x) => x.path.toLowerCase() === d);
+    if (!p) continue;
+    activate(p);
+    await p.point(w);
+    p.scroll.focus();
   }
-  for (const [d, w] of dirs)
-    for (let n = 0; n < 60; n++) {
-      // The folder was left in the meantime.
-      if (n === 40) await newTab(parent(l.find((f) => w.has(f.toLowerCase()))!)!);
-      const t = tabs.findLast((x) => x === tab && x.panes.some((p) => p.path.toLowerCase() === d)) ?? tabs.findLast((x) => x.panes.some((p) => p.path.toLowerCase() === d));
-      const p = t?.panes.find((x) => x.path.toLowerCase() === d && x.all.length);
-      if (t && p) {
-        if (t !== tab) showTab(t);
-        p.wanted = new Set([...(p.wanted ?? []), ...w]);
-        await p.go(p.path, "stay");
-        await win.setFocus();
-        p.scroll.focus();
-        break;
-      }
-      await new Promise((ok) => setTimeout(ok, 100));
-    }
+  win.setFocus();
 };
-if (mainWindow) listen("reveal", takeReveal);
+if (mainWindow) listen("reveal", () => ready && inTurn(takeReveal));
 addEventListener("servers", () => drawSide(true));
 addEventListener("side", () => drawSide(true));
 $("keep-search").onclick = () => saveSearch(pane());
@@ -2599,6 +2646,8 @@ new ResizeObserver(() => ready && chrome()).observe($("address"));
   await win.show();
   await win.setFocus();
   pane().scroll.focus();
+  // What was asked for while the page was still starting.
+  if (mainWindow) await inTurn(async () => (await takeOpen(), await takeReveal()));
   if (prefs.ask && mainWindow) askAi(true);
   for (const t of [...tabs]) if (t !== tab) await fetchTab(t);
   chrome();

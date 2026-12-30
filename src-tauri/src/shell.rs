@@ -397,6 +397,17 @@ pub fn drives() -> Vec<(String, String, u64, u64, bool)> {
         .collect()
 }
 
+/// The full form of a path that may hold short names such as `LENOVO~1`.
+pub fn long(p: &Path) -> PathBuf {
+    if !p.as_os_str().encode_wide().any(|c| c == b'~' as u16) {
+        return p.to_path_buf();
+    }
+    let z = crate::ops::z(p);
+    let mut b = vec![0u16; 32768];
+    let n = unsafe { GetLongPathNameW(PCWSTR(z.as_ptr()), Some(&mut b)) } as usize;
+    if n == 0 || n >= b.len() { p.to_path_buf() } else { std::ffi::OsString::from_wide(&b[..n]).into() }
+}
+
 /// Checks for permission to add files without creating anything.
 pub fn writable(dir: &Path) -> bool {
     let z: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
