@@ -134,13 +134,14 @@ Explorer's own shortcuts work. Extra ones:
 | Ctrl+arrows, Ctrl+Space | Move without selecting, add or take away the item under the frame |
 | Ctrl+Shift+E | Unfold the sidebar to the open folder |
 | F11 | Full screen |
-| Space | Quick look: hold it, or press it shortly to keep the file open |
+| Space | Quick look: hold it, or press it shortly to keep the file open and once more to close it. In a document opened with a double click it goes on by a page |
+| Ctrl+F, Home, End in a document | Find words, go to the start or the end |
 | In a photo: wheel, R, S, F, E | Zoom, rotate, slideshow, full screen, edit |
 | In a video: Space, [ ], comma and period, M, C, L | Play, speed, single frames, mute, subtitles, repeat |
 | Ctrl+Shift+F | Search text inside files |
 | Ctrl+B | Put the selection on the shelf |
 | T, X in the viewer | Read or change the text in this picture, trim or compress this video (I and O set start and end) |
-| Left and Right in the viewer | Next or previous file. While a video plays they skip 5 seconds; Page Up and Page Down always change the file |
+| Left and Right in the viewer | Next or previous file. In a document opened with a double click they turn the page of a PDF or scroll sideways, and Ctrl+Left and Right change the file. While a video plays they skip 5 seconds; Page Up and Page Down always change the file |
 | Ctrl+\\ | Split view. F6 or Tab switches sides |
 | Ctrl+Shift+T | Reopen a closed tab |
 | Ctrl+H | Show hidden items |

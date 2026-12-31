@@ -562,6 +562,8 @@ input::-ms-reveal { display: none; }
 .pdf-tree button:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); }
 .pdf-find { position: absolute; top: 10px; right: 18px; z-index: 5; display: flex; align-items: center; gap: 4px; background: var(--raise); border: 1px solid var(--line); border-radius: 12px; padding: 5px 6px 5px 12px; box-shadow: var(--float); }
 .pdf-find input { border: 0; background: none; color: var(--ink); outline: 0; width: 190px; font: inherit; }
+::highlight(found) { background: #d2a56d66; }
+::highlight(found-now) { background: #c9822f; color: #fff; }
 .pdf-find .dim { font-size: 13px; min-width: 62px; text-align: right; font-variant-numeric: tabular-nums; }
 .pdf-count { position: absolute; left: 50%; bottom: 8px; translate: -50%; background: #101718c0; color: #eef3f0; border-radius: 8px; padding: 2px 10px; font-size: 12.5px; pointer-events: none; }
 .pdf-print { display: none; }

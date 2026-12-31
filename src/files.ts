@@ -2443,8 +2443,8 @@ async function itemMenu(p: Pane, x: number, y: number) {
   menu(x, y, [
     ["Open", "Enter", () => openAll(s)],
     ...(one?.dir ? ([["Open in new tab", "Ctrl+Enter", () => newTab(one.path)], ["Open in new window", "", () => call("window_new", { path: one.path })], ["Open in Terminal", "", () => termIn(one.path)], [prefs.pins.includes(one.path) ? "Unpin from sidebar" : "Pin to sidebar", "", () => pin(one.path)]] as Entry[]) : []),
-    ...(one?.dir && !one.bin && !isSsh(one.path) && !isZip(one.path) ? ([["Quick look", "Space", () => view(one, true)]] as Entry[]) : []),
-    ...(one && !one.dir ? ([["Quick look", "Space", () => view(one, true)], ...(isZip(one.path) || isSsh(one.path) ? [] : [["Earlier versions", "", () => versions(one)]])] as Entry[]) : []),
+    ...(one?.dir && !one.bin && !isSsh(one.path) && !isZip(one.path) ? ([["Quick look", "Space", () => view(one, true, true)]] as Entry[]) : []),
+    ...(one && !one.dir ? ([["Quick look", "Space", () => view(one, true, true)], ...(isZip(one.path) || isSsh(one.path) ? [] : [["Earlier versions", "", () => versions(one)]])] as Entry[]) : []),
     ...(one && !one.dir && !native?.some((n) => /^open with/i.test(n.label)) ? ([["Open with", "", () => call("open_path", { path: one.path, verb: "openas" })]] as Entry[]) : []),
     ...(p.loose && one ? ([["Show in folder", "", () => showIn(p, one.path)]] as Entry[]) : []),
     ...gitEntries(p, one),
