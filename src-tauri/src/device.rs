@@ -1,7 +1,7 @@
 //! Phones and cameras on a USB cable. They have no drive letter, so Windows' shell reads
 //! and writes them. Also Windows' own Share window.
 use crate::ops;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{AppHandle, WebviewWindow};
 use windows::core::{Interface, Result as Win, HSTRING, PWSTR};
@@ -31,6 +31,30 @@ unsafe fn children(of: &IShellItem) -> Win<Vec<IShellItem>> {
         }
         v.extend(some.into_iter().flatten());
     }
+}
+
+/// Where the address of the device itself ends, when `p` lies on one.
+fn device_end(p: &str) -> Option<usize> {
+    if !p.starts_with("::{") {
+        return None;
+    }
+    let from = p.find(r"\\?\")? + 4;
+    Some(p[from..].find('\\').map_or(p.len(), |i| from + i))
+}
+/// The item at an address. Windows gives out addresses of what is on a phone, but takes
+/// only that of the phone itself, so the way from there is gone step by step.
+unsafe fn item(p: &Path) -> Win<IShellItem> {
+    let Some((whole, end)) = p.to_str().and_then(|s| Some((s, device_end(s)?))) else { return ops::item(p) };
+    let mut at = ops::item(Path::new(&whole[..end]))?;
+    for (k, name) in whole[end..].split('\\').filter(|n| !n.is_empty()).enumerate() {
+        at = match SHCreateItemFromRelativeName(&at, &HSTRING::from(name), None) {
+            Ok(i) => i,
+            // A storage is not found by its name either, only by looking at all of them.
+            Err(e) if k > 0 => return Err(e),
+            Err(e) => children(&at)?.into_iter().find(|i| text(i.GetDisplayName(SIGDN_PARENTRELATIVEPARSING)).is_some_and(|n| n == name)).ok_or(e)?,
+        };
+    }
+    Ok(at)
 }
 
 /// Phones and cameras that are connected: name and address.
@@ -70,7 +94,7 @@ pub fn device_list(path: PathBuf) -> Res<Listed> {
         let _ = PSGetPropertyKeyFromName(&HSTRING::from("System.FileName"), &mut file);
         let _ = PSGetPropertyKeyFromName(&HSTRING::from("System.Size"), &mut size);
         let _ = PSGetPropertyKeyFromName(&HSTRING::from("System.DateModified"), &mut date);
-        for i in ops::item(&path).and_then(|i| children(&i))? {
+        for i in item(&path).and_then(|i| children(&i))? {
             let (Some(name), Some(path)) = (text(i.GetDisplayName(SIGDN_PARENTRELATIVEPARSING)), text(i.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING))) else { continue };
             // On a phone the parsing name is a code, and the name people see is the other one.
             let more = i.cast::<IShellItem2>().ok();
@@ -87,7 +111,11 @@ pub fn device_list(path: PathBuf) -> Res<Listed> {
         }
         Ok(l)
     })
-    .map_err(|e: windows::core::Error| if e.code().0 as u32 == 0x8007_0002 { "This device is not connected any more".into() } else { format!("{}. Unlock the phone and allow it to share files", e.message().trim_end_matches('.')) })
+    .map_err(|e: windows::core::Error| match e.code().0 as u32 {
+        0x8007_0002 | 0x8007_001F | 0x8007_048F => "This is not there any more. Check that the device is connected".into(),
+        0x8007_0005 => "The device doesn't allow this. Unlock it and allow it to share files".into(),
+        _ => format!("This could not be read from the device: {}", e.message()),
+    })
 }
 
 /// Copies between a device and a folder here, either way, or deletes on the device.
@@ -101,9 +129,9 @@ fn run(what: &'static str, paths: Vec<PathBuf>, dest: PathBuf, owner: isize) -> 
         } else {
             op.SetOperationFlags(FOF_NOCONFIRMMKDIR | FOF_NOCONFIRMATION | FOF_SILENT)?;
         }
-        let to = if what == "delete" { None } else { Some(ops::item(&dest)?) };
+        let to = if what == "delete" { None } else { Some(item(&dest)?) };
         for p in &paths {
-            let i = ops::item(p)?;
+            let i = item(p)?;
             match &to {
                 Some(d) => op.CopyItem(&i, d, None, None)?,
                 None => op.DeleteItem(&i, None)?,
@@ -213,6 +241,12 @@ mod tests {
         run("delete", vec![b.join("photo.jpg")], PathBuf::new(), 0).unwrap();
         assert!(!b.join("photo.jpg").exists());
         assert!(device_list(d.join("gone")).is_err());
+        // What Windows says a phone, its storage and a folder there are called.
+        let phone = r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\?\usb#vid_04e8&pid_6860#1#{6ac27878-a6fa-4155-ba85-f98f491d4f33}";
+        for more in ["", r"\SID-{10001,,246014803968}", r"\SID-{10001,,246014803968}\{00000000-0000-0000-0000-000000000001}"] {
+            assert_eq!(device_end(&format!("{phone}{more}")), Some(phone.len()));
+        }
+        assert_eq!((device_end(r"\\?\C:\a"), device_end(r"C:\a")), (None, None));
         let _ = devices();
         std::fs::remove_dir_all(d).unwrap();
     }
