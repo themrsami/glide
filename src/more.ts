@@ -72,7 +72,7 @@ export async function load(path: string, p: Pane, stay: boolean): Promise<Item[]
 }
 export const waitingFor = (p: string) => (isSsh(p) ? "Connecting" : p.startsWith(CMP) ? "Comparing the folders" : p.startsWith(SIM) ? "Looking at the photos" : p.startsWith(MADE) ? "Looking for build folders" : p === TEMP ? "Looking through temporary files" : p.startsWith(EMPTY) ? "Looking for empty folders" : "");
 export function nothing(p: string): [string, string] | null {
-  if (isDev(p)) return ["Nothing in here", "If this is a phone, unlock it and choose file transfer in its USB message"];
+  if (isDev(p)) return ["Nothing in here", devAbove(p) ? "" : "If this is a phone, unlock it and choose file transfer in its USB message. Its storage then shows here by itself"];
   if (isZip(p) || isSsh(p)) return ["Nothing in here", ""];
   if (p.startsWith(CMP)) return ["Both folders are the same", ""];
   if (p.startsWith(EMPTY)) return ["No empty folders here", "Program folders and hidden folders are left out"];

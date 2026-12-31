@@ -501,6 +501,8 @@ export class Pane {
       } else if (isDev(path)) {
         if (how !== "stay") $("status").textContent = "Reading the device";
         list = await device.list(path);
+        // A locked phone shows no storage, and nobody tells when it is unlocked.
+        if (!list.length && !device.above(path)) setTimeout(() => this.path === path && !this.all.length && this.refresh(), 2500);
       } else if (path.startsWith(LIB)) {
         if (!libraries.length) libraries = await invoke("libraries");
         const dirs = libFolders(path);
