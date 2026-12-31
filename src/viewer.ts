@@ -5,6 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { leave } from "./save";
 import { $, button, call, el, num, toast, useLook, type Settings } from "./jobs";
 import { about } from "./names";
+import { finder } from "./find";
 import { bucket, isMedia, release, render, thumb, tool, type Extra, type Seen } from "./view";
 
 interface Show { list: Seen[]; at: number; from: string; hold?: boolean; gone?: boolean }
@@ -31,6 +32,9 @@ const full = (on: boolean) => {
   root.classList.toggle("whole", on);
   win.setFullscreen(on);
 };
+/** What scrolls in the document shown. */
+const paged = () => [...stage.querySelectorAll<HTMLElement>(".table, .deck, pre.code, .paper, .docx-host, .names, .specimen, .pdf-scroll")].find((e) => e.clientHeight) ?? stage.querySelector<HTMLElement>(".cm-scroller");
+const find = finder(() => stage.querySelector<HTMLElement>(".paper, .docx-host, pre.code"), () => root.focus());
 const tell = (done: boolean) => emitTo(from, "viewed", { path: list[at]?.path ?? "", done });
 
 /** Goes to another file, unless changes would be lost. */
@@ -65,6 +69,7 @@ async function draw() {
   const i = list[at];
   if (!i) return win.close();
   const my = ++turn;
+  find.shut();
   media = isMedia(i);
   extra = {};
   root.classList.remove("playing");
@@ -81,6 +86,8 @@ async function draw() {
   extra = x;
   if (x.meta) meta.textContent += `, ${x.meta}`;
   $("tools").replaceChildren(count, ...(x.tools ?? []));
+  // Space may still be held down, and must not be typed into the file.
+  if (quick && stage.querySelector(".cm-editor")?.contains(document.activeElement)) root.focus();
   // With Space held down there is no hand free to press play.
   if (quick) stage.querySelector<HTMLMediaElement>("video, audio")?.play().catch(() => {});
 }
@@ -163,7 +170,7 @@ document.addEventListener("keydown", (e) => {
   if (e.altKey) return; // Alt+F4 and Alt+Space belong to Windows
   if (k === " " && e.repeat) return e.preventDefault(); // still held from opening
   const stop = () => e.preventDefault();
-  if (k === "escape") return whole ? full(false) : extra.back?.() || close();
+  if (k === "escape") return whole ? full(false) : find.shut() || extra.back?.() || close();
   // In an editor the keys of a button or slider stay its own.
   if (extra.own && (k === "tab" || (on.closest("button, input") && /^(arrow|enter$|home$|end$| $)/.test(k)))) return;
   if (extra.own && extra.key?.(e)) return stop();
@@ -174,15 +181,21 @@ document.addEventListener("keydown", (e) => {
     stop();
     // Only a playing video takes the arrows. Otherwise they change the file.
     if (!e.ctrlKey && extra.playing?.() && extra.key?.(e)) return;
-    const page = stage.querySelector<HTMLElement>(".table, .deck, pre.code, .paper, .docx-host, .names");
+    const page = paged();
     if (page && k === "arrowdown") return page.scrollBy(0, 70);
     if (page && k === "arrowup") return page.scrollBy(0, -70);
+    // Someone reading would lose the place. In a quick look they leaf through the files.
+    if (page && !quick && !e.ctrlKey && !page.matches(".names, .specimen")) return page.scrollBy(70 * ARROWS[k], 0);
     return step(ARROWS[k]);
   }
-  const page = stage.querySelector<HTMLElement>(".table, .deck, pre.code, .paper, .docx-host, .names");
+  const page = paged();
   if (page && (k === "pagedown" || k === "pageup")) return stop(), page.scrollBy(0, (k === "pagedown" ? 0.9 : -0.9) * page.clientHeight);
   if (extra.key?.(e)) return stop();
+  if (page && (k === "home" || k === "end")) return stop(), page.scrollTo({ top: k === "home" ? 0 : page.scrollHeight });
+  // Space closes what it opened. In a document opened to be read it goes on by a page.
+  if (k === " " && page && !quick) return stop(), page.scrollBy(0, (e.shiftKey ? -0.9 : 0.9) * page.clientHeight);
   if (k === " ") return stop(), close();
+  if (e.ctrlKey && k === "f") return stop(), $("tools").querySelector<HTMLElement>(".filter")?.focus() ?? find.open();
   if (k === "delete") return remove();
   if (k === "s" && !e.ctrlKey && media) return slideshow();
   if (e.ctrlKey && k === "c" && !getSelection()?.toString()) return call("clip_write", { files: [list[at].path], cut: false }).then(() => toast(`${list[at].name} copied`));

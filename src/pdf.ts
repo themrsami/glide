@@ -59,12 +59,14 @@ async function small(url: string) {
   return new File([`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><image width="${w}" height="${h}" href="${url}"/></svg>`], "Signature.svg", { type: "image/svg+xml" });
 }
 
-type Places = Record<string, number>;
+/** The page, how far down it, and the zoom if it was changed. Older versions kept the page alone. */
+type Place = number | [page: number, down: number, zoom: string];
+type Places = Record<string, Place>;
 const places = (): Places => JSON.parse(localStorage.getItem("pdf-pages") ?? "{}");
-function keepPlace(path: string, page: number) {
+function keepPlace(path: string, page: number, down: number, zoom: string) {
   const { [path]: _, ...rest } = places();
   // Only the last hundred documents are remembered.
-  localStorage.setItem("pdf-pages", JSON.stringify(Object.fromEntries([...Object.entries(rest).slice(-99), ...(page > 1 ? [[path, page]] : [])])));
+  localStorage.setItem("pdf-pages", JSON.stringify(Object.fromEntries([...Object.entries(rest).slice(-99), ...(page > 1 || down > 0.02 || zoom ? [[path, [page, down, zoom]]] : [])])));
 }
 
 export async function pdf(box: HTMLElement, i: Seen, full: boolean): Promise<Extra> {
@@ -150,8 +152,21 @@ export async function pdf(box: HTMLElement, i: Seen, full: boolean): Promise<Ext
     if (full && fitted === "page-width" && view.currentScale > 1.15) view.currentScale = 1.15;
   };
   wide();
-  const at = Math.min(places()[i.path] ?? 1, doc.numPages);
+  const was = places()[i.path] ?? 1;
+  const [page0, down0, zoom0] = typeof was === "number" ? [was, 0, ""] : was;
+  if (full && zoom0) {
+    if (zoom0 === "page-fit") fit(zoom0);
+    else (fitted = ""), (view.currentScale = Number(zoom0) || 1);
+  }
+  const at = Math.min(page0, doc.numPages);
   if (at > 1) view.currentPageNumber = at;
+  /** The top edge of the window, counted from the top of a page in heights of it. */
+  const lies = (n: number) => {
+    const [s, p] = [scroll.getBoundingClientRect(), view.getPageView(n - 1).div.getBoundingClientRect()];
+    return p.height ? { down: (s.top - p.top) / p.height, height: p.height } : null;
+  };
+  const start = page0 === at && down0 ? lies(at) : null;
+  if (start) scroll.scrollTop += (down0 - start.down) * start.height;
   let width = scroll.clientWidth;
   const sizes = new ResizeObserver(() => {
     if (scroll.clientWidth === width || !scroll.clientWidth) return;
@@ -604,7 +619,10 @@ export async function pdf(box: HTMLElement, i: Seen, full: boolean): Promise<Ext
   );
   box.prepend(bar, options);
 
-  const last = () => keepPlace(i.path, view.currentPageNumber);
+  const last = () => {
+    const n = view.currentPageNumber;
+    keepPlace(i.path, n, Number((lies(n)?.down ?? 0).toFixed(4)), fitted === "page-width" ? "" : fitted || view.currentScale.toFixed(3));
+  };
   onRelease(box, () => {
     gone = true;
     last();

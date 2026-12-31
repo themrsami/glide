@@ -3,7 +3,7 @@
 .clash .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .clash .btn { padding: 5px 12px; font-size: 13px; }
 .clash .grow { flex: 1; }
-.twins { overflow-y: auto; display: grid; gap: 8px; min-height: 90px; padding: 3px; scrollbar-width: thin; }
+.twins { overflow-y: auto; display: grid; gap: 8px; min-height: 90px; padding: 3px; }
 .twin { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr) auto; align-items: center; gap: 8px 16px; padding: 10px 12px; border-radius: 12px; background: var(--raise); content-visibility: auto; contain-intrinsic-height: 78px; }
 .twin-name { display: grid; min-width: 0; }
 .twin-name .dim, .twin-side { font-size: 13px; }

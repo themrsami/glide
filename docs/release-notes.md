@@ -1,5 +1,5 @@
 Glide is a fast file manager for Windows. This release brings what File Explorer still had and Glide did not, and shows files other programs point at without any wait.
-**Download `Glide-Setup-0.18.1.exe` below and open it.** It installs for your account only and needs no administrator rights. If you have Glide already, it is updated and your settings stay.
+**Download `Glide-Setup-0.18.2.exe` below and open it.** It installs for your account only and needs no administrator rights. If you have Glide already, it is updated and your settings stay.
 
 ### New
 - **Folders in the sidebar unfold,** Windows' libraries can be shown, and pinned folders change places when dragged. The address remembers folders seen lately, and the start page lists those used most.
@@ -17,9 +17,14 @@ Glide is a fast file manager for Windows. This release brings what File Explorer
 - Folders keep up while thousands of files change.
 - The search index takes less than half the memory.
 - A folder asked for while Glide is starting always opens, and in one window.
+- PDF, Word, tables, Markdown, code and slides show a scrollbar, and so do long lists and dialogs.
+- In a document opened with a double click, Space goes on by a page, Home and End work, and Left and Right no longer jump to another file. Quick look with Space is as it was.
+- Ctrl+F finds words in Word and Markdown too.
+- A PDF opens again at the exact place and zoom it was left at.
+- Holding Space over a text file can no longer type into it.
 ### If Windows shows a warning
 Glide is not signed yet, so SmartScreen may say "Unknown publisher". You can check the file before you open it:
-- Compare its SHA-256 with `SHA256SUMS.txt`: `Get-FileHash .\Glide-Setup-0.18.1.exe`
-- Prove that GitHub built it from this code: `gh attestation verify Glide-Setup-0.18.1.exe --repo themrsami/glide`
+- Compare its SHA-256 with `SHA256SUMS.txt`: `Get-FileHash .\Glide-Setup-0.18.2.exe`
+- Prove that GitHub built it from this code: `gh attestation verify Glide-Setup-0.18.2.exe --repo themrsami/glide`
 
 Please report problems under Issues.
