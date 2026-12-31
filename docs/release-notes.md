@@ -1,5 +1,5 @@
 Glide is a fast file manager for Windows. This release brings what File Explorer still had and Glide did not, and shows files other programs point at without any wait.
-**Download `Glide-Setup-0.18.2.exe` below and open it.** It installs for your account only and needs no administrator rights. If you have Glide already, it is updated and your settings stay.
+**Download `Glide-Setup-0.18.3.exe` below and open it.** It installs for your account only and needs no administrator rights. If you have Glide already, it is updated and your settings stay.
 
 ### New
 - **Folders in the sidebar unfold,** Windows' libraries can be shown, and pinned folders change places when dragged. The address remembers folders seen lately, and the start page lists those used most.
@@ -22,9 +22,10 @@ Glide is a fast file manager for Windows. This release brings what File Explorer
 - Ctrl+F finds words in Word and Markdown too.
 - A PDF opens again at the exact place and zoom it was left at.
 - Holding Space over a text file can no longer type into it.
+- The storage of a phone opens. Glide asked to unlock the phone even when it was unlocked.
 ### If Windows shows a warning
 Glide is not signed yet, so SmartScreen may say "Unknown publisher". You can check the file before you open it:
-- Compare its SHA-256 with `SHA256SUMS.txt`: `Get-FileHash .\Glide-Setup-0.18.2.exe`
-- Prove that GitHub built it from this code: `gh attestation verify Glide-Setup-0.18.2.exe --repo themrsami/glide`
+- Compare its SHA-256 with `SHA256SUMS.txt`: `Get-FileHash .\Glide-Setup-0.18.3.exe`
+- Prove that GitHub built it from this code: `gh attestation verify Glide-Setup-0.18.3.exe --repo themrsami/glide`
 
 Please report problems under Issues.
